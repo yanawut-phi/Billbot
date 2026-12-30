@@ -19,6 +19,8 @@ import {
 import { formatDateInput, formatDateTime } from "../lib/dates";
 import type { Transaction } from "../lib/db/schema";
 import { formatBaht } from "../lib/money";
+import { NOTE_MAX } from "../lib/transactions";
+import { customId } from "./custom-id";
 
 const COLOR: Record<TxType, number> = {
   income: 0x1f8a5b,
@@ -33,8 +35,10 @@ const SIGN: Record<TxType, string> = {
   pending: "",
 };
 
+/** maskedLink กันข้อความบนสลิปกลายเป็นลิงก์ที่ซ่อนปลายทาง */
+const plain = (text: string) => escapeMarkdown(text, { maskedLink: true });
 const party = (name: string | null, bank: string | null) =>
-  escapeMarkdown([name ?? "ไม่ทราบชื่อ", bank].filter(Boolean).join(" · ")).slice(
+  plain([name ?? "ไม่ทราบชื่อ", bank].filter(Boolean).join(" · ")).slice(
     0,
     1000,
   );
@@ -63,7 +67,7 @@ export function txMessage(tx: Transaction, heading?: string) {
   if (tx.note)
     embed.addFields({
       name: "โน้ต",
-      value: escapeMarkdown(tx.note).slice(0, 1000),
+      value: plain(tx.note).slice(0, 1000),
       inline: true,
     });
   if (tx.reference)
@@ -71,16 +75,28 @@ export function txMessage(tx: Transaction, heading?: string) {
 
   const components = [
     row(
-      button(`edit:${tx.id}`, "แก้ไข", ButtonStyle.Secondary),
-      button(`delete:${tx.id}`, "ลบ", ButtonStyle.Secondary),
+      button(customId.edit(tx.id), "แก้ไข", ButtonStyle.Secondary),
+      button(customId.delete(tx.id), "ลบ", ButtonStyle.Secondary),
     ),
   ];
   if (tx.type === "pending") {
     components.unshift(
       row(
-        button(`type-income:${tx.id}`, "รายรับ", ButtonStyle.Success),
-        button(`type-expense:${tx.id}`, "รายจ่าย", ButtonStyle.Danger),
-        button(`type-transfer:${tx.id}`, "โอนให้ตัวเอง", ButtonStyle.Primary),
+        button(
+          customId.setType("income", tx.id),
+          "รายรับ",
+          ButtonStyle.Success,
+        ),
+        button(
+          customId.setType("expense", tx.id),
+          "รายจ่าย",
+          ButtonStyle.Danger,
+        ),
+        button(
+          customId.setType("transfer", tx.id),
+          "โอนให้ตัวเอง",
+          ButtonStyle.Primary,
+        ),
       ),
     );
   }
@@ -97,16 +113,15 @@ export function txMessage(tx: Transaction, heading?: string) {
 
 export const confirmDelete = (id: string) => [
   row(
-    button(`delete-yes:${id}`, "ยืนยันลบ", ButtonStyle.Danger),
-    button(`delete-no:${id}`, "ไม่ลบ", ButtonStyle.Secondary),
+    button(customId.confirmDelete(id), "ยืนยันลบ", ButtonStyle.Danger),
+    button(customId.cancelDelete(id), "ไม่ลบ", ButtonStyle.Secondary),
   ),
 ];
 
-/** ระบุรูปด้วย เพราะหนึ่งข้อความมีได้หลายรูป และควรลองใหม่เฉพาะรูปที่พลาด */
 export const retryRow = (messageId: string, attachmentId: string) => [
   row(
     button(
-      `retry:${messageId}:${attachmentId}`,
+      customId.retry(messageId, attachmentId),
       "ลองอ่านใหม่",
       ButtonStyle.Primary,
     ),
@@ -114,12 +129,13 @@ export const retryRow = (messageId: string, attachmentId: string) => [
 ];
 
 export function editModal(tx: Transaction): ModalBuilder {
+  // ห้ามตัดค่าเดิม เพราะกดบันทึกแล้วส่วนที่ตัดจะหาย อีโมจิหนึ่งตัวนับเป็นสองหน่วย จึงยาวเกิน max ได้
   const text = (id: string, value: string, max: number, required: boolean) =>
     new TextInputBuilder()
       .setCustomId(id)
       .setStyle(TextInputStyle.Short)
-      .setValue(value.slice(0, max))
-      .setMaxLength(max)
+      .setValue(value)
+      .setMaxLength(Math.max(max, value.length))
       .setRequired(required);
   const select = (
     id: string,
@@ -134,7 +150,7 @@ export function editModal(tx: Transaction): ModalBuilder {
   );
 
   return new ModalBuilder()
-    .setCustomId(`save:${tx.id}`)
+    .setCustomId(customId.save(tx.id))
     .setTitle("แก้ไขรายการ")
     .addLabelComponents(
       new LabelBuilder().setLabel("ประเภท").setStringSelectMenuComponent(
@@ -164,6 +180,6 @@ export function editModal(tx: Transaction): ModalBuilder {
       ),
       new LabelBuilder()
         .setLabel("โน้ต")
-        .setTextInputComponent(text("note", tx.note ?? "", 200, false)),
+        .setTextInputComponent(text("note", tx.note ?? "", NOTE_MAX, false)),
     );
 }

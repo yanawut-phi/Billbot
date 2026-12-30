@@ -9,17 +9,20 @@
 ก่อนเริ่ม คัดลอก `env.example` เป็น `.env` แล้วใส่ค่าตามขั้นตอนด้านล่าง ค่าในไฟล์นี้เป็นความลับ ห้ามส่งให้ใคร
 
 ### 1. ฐานข้อมูล (Neon)
+
 1. สมัครที่ https://neon.com แล้วสร้างโปรเจกต์ เลือก region **Singapore**
 2. กด **Connect** เปิด **Connection pooling** แล้วคัดลอก connection string ใส่ `DATABASE_URL`
 3. รัน `npm run db:migrate`
 
 ### 2. AI อ่านสลิป (Gemini แบบฟรี)
+
 1. เข้า https://aistudio.google.com/apikey ด้วยบัญชี Google
 2. สร้าง API key ใส่ `GEMINI_API_KEY` ไม่ต้องผูกบัตร และอย่าเปิด billing ในโปรเจกต์นี้ถ้าไม่ต้องการให้คิดเงิน
 3. ใส่ชื่อคุณตามที่ขึ้นบนสลิปใน `OWNER_NAMES` ทั้งไทยและอังกฤษ บอทใช้ชื่อนี้แยกรายรับกับรายจ่าย
 4. ลองอ่านสลิปจริงโดยไม่บันทึก: วางรูปในโฟลเดอร์ `samples` แล้วรัน `npm run slip:test -- samples/ชื่อไฟล์.jpg`
 
 ### 3. บอท Discord
+
 1. ไปที่ https://discord.com/developers/applications กด **New Application**
 2. หน้า **Bot**: กด **Reset Token** ใส่ `DISCORD_TOKEN` แล้วเปิด **Message Content Intent**
 3. หน้า **OAuth2 > URL Generator**: เลือก scope `bot` และ `applications.commands` เลือกสิทธิ์ View Channels, Send Messages, Embed Links, Attach Files, Read Message History แล้วเปิดลิงก์ที่ได้เพื่อเชิญบอทเข้าเซิร์ฟเวอร์
@@ -30,6 +33,7 @@
 5. รัน `npm run bot`
 
 ### 4. เว็บ (Vercel)
+
 1. รัน `npx vercel` แล้วทำตามขั้นตอนบนจอ
 2. ใน Vercel ไปที่ **Settings > Environment Variables** ใส่ 3 ค่า
    - `DATABASE_URL` ค่าเดียวกับใน `.env`
@@ -43,10 +47,13 @@
 
 - ส่งรูปในห้องที่ตั้งไว้ หรือใช้ `/slip` บอทบันทึกทันทีแล้วตอบสรุปพร้อมปุ่ม **แก้ไข** และ **ลบ**
 - ข้อความที่พิมพ์มากับรูปจะเป็นโน้ต
+- รูปที่ AI มองว่าไม่ใช่สลิป บอทจะบอกว่าไม่ได้บันทึก พร้อมปุ่มให้อ่านใหม่
+- สำรองรายการทั้งหมดลงคอม: `npm run export` จะได้ไฟล์ CSV ในโฟลเดอร์ `backups` เปิดด้วย Excel ได้ ควรทำเดือนละครั้งแล้วคัดลอกไปเก็บนอกเครื่องนี้
 - บอททำงานเมื่อคอมเปิดและ `npm run bot` รันอยู่ เปิดกลับมาแล้วจะตามอ่านรูปที่ค้างในห้องให้ ยกเว้นครั้งแรกสุด ซึ่งเริ่มนับจากตอนเปิด
 - เปิดบอทได้ทีละตัว ถ้าเปิดซ้อน ตัวเก่าจะหยุดเองเมื่อมีข้อความใหม่ในห้อง
 - กด `Ctrl+C` เพื่อปิด บอทจะรอสลิปที่กำลังอ่านให้เสร็จก่อน
 - วันที่บนสลิปที่เป็นอนาคตถือว่าอ่านผิด บอทจะใช้เวลาที่ส่งรูปแทนและแจ้งให้ตรวจ
+- ถ้าโอนยอดเท่ากันสองครั้งในนาทีเดียวกันและ AI อ่านเลขอ้างอิงของใบหนึ่งไม่ได้ บอทจะบอกว่าใบที่สองบันทึกไว้แล้ว
 - รายการที่ยังไม่รู้ประเภทจะยังไม่รวมในยอด จนกว่าจะกดเลือกใน Discord
 - ถ้าลบข้อความใน Discord ลิงก์ "ดูสลิป" บนเว็บจะเปิดไม่ได้ แต่รายการยังอยู่
 
@@ -58,4 +65,6 @@
 
 `bot/` บอท, `app/` เว็บ, `lib/` ส่วนที่ใช้ร่วมกัน, `drizzle/` ไฟล์สร้างตาราง
 
-`npm test`, `npm run typecheck`, `npm run build` และเมื่อแก้ `lib/db/schema.ts` ให้รัน `npm run db:generate` ตามด้วย `npm run db:migrate`
+ใช้ Node 24 หลังแก้ให้รัน `npm run typecheck`, `npm test` และ `npm run test:web` ซึ่งเป็นชุดเดียวกับที่ GitHub รันทุกครั้งที่ push เมื่อแก้ `lib/db/schema.ts` ให้รัน `npm run db:generate` ตามด้วย `npm run db:migrate`
+
+รายละเอียด: [สถาปัตยกรรม](docs/ARCHITECTURE.md), [การทดสอบ](docs/TESTING.md), [ความทนทานและสิทธิ์](docs/RELIABILITY.md), [หนี้ทางเทคนิค](docs/TECHNICAL_DEBT.md), [บันทึกการ refactor](docs/REFACTORING.md)

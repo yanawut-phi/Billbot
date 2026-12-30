@@ -1,0 +1,357 @@
+import { EventEmitter } from "node:events";
+import { Events, PermissionFlagsBits } from "discord.js";
+import {
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vitest";
+import { createBot } from "../bot/app";
+import type { Db } from "../lib/db/client";
+import type { SlipData } from "../lib/slips/read";
+import { listTransactions } from "../lib/transactions";
+import { clearDb, slip, testDb } from "./helpers";
+
+const OWNER = "100000000000000001";
+const GUILD = "100000000000000002";
+const ROOM = "100000000000000003";
+const EVERYONE = "everyone";
+const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 1, 2, 3]);
+
+let db: Db;
+let room: any[];
+let lines: string[];
+beforeAll(async () => {
+  db = await testDb();
+});
+beforeEach(async () => {
+  await clearDb(db);
+  room = [];
+  lines = [];
+  for (const level of ["log", "warn", "error"] as const)
+    vi.spyOn(console, level).mockImplementation(
+      (...args) => void lines.push(args.join(" ")),
+    );
+  vi.stubGlobal("fetch", async () => new Response(PNG));
+});
+afterEach(() => {
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
+
+/** ข้อความที่มีสลิปหนึ่งใบ id ต้องมากกว่า id ของห้อง เหมือนข้อความจริงที่เกิดหลังห้อง */
+const message = (n: string, over = {}, id = `2000000000000000${n}`): any => ({
+  id,
+  author: { id: OWNER, bot: false },
+  channelId: ROOM,
+  content: "",
+  createdAt: new Date("2026-12-30T08:00:00Z"),
+  url: `https://discord.com/channels/${GUILD}/${ROOM}/${id}`,
+  attachments: new Map([
+    [
+      `a${id}`,
+      {
+        id: `a${id}`,
+        name: "slip.png",
+        size: 10,
+        url: "https://cdn.test/x",
+        contentType: "image/png",
+      },
+    ],
+  ]),
+  reply: vi.fn(async () => ({})),
+  ...over,
+});
+
+function open(
+  over: {
+    denied?: bigint;
+    memberCount?: number;
+    publicRoom?: boolean;
+    guildId?: string;
+    login?: () => Promise<string>;
+    read?: () => Promise<SlipData>;
+  } = {},
+) {
+  let n = 0;
+  const read = vi.fn(
+    over.read ?? (async () => slip({ reference: `REF${++n}`, amount: `${n}` })),
+  );
+  const fetchMessages = vi.fn(
+    async ({ after, limit }: { after: string; limit: number }) =>
+      new Map(
+        room
+          .filter((m) => BigInt(m.id) > BigInt(after))
+          .slice(0, limit)
+          .reverse()
+          .map((m) => [m.id, m]),
+      ),
+  );
+  const channel = {
+    id: ROOM,
+    name: "สลิป",
+    guildId: over.guildId ?? GUILD,
+    get lastMessageId() {
+      return room.at(-1)?.id ?? null;
+    },
+    isTextBased: () => true,
+    isDMBased: () => false,
+    permissionsFor: (who: unknown) => ({
+      has: (flag: bigint) =>
+        who === EVERYONE ? !!over.publicRoom : flag !== over.denied,
+    }),
+    guild: {
+      memberCount: over.memberCount ?? 2,
+      roles: { everyone: EVERYONE },
+    },
+    messages: { fetch: fetchMessages },
+  };
+  const client: any = Object.assign(new EventEmitter(), {
+    user: { id: "bot" },
+    channels: { fetch: vi.fn(async () => channel) },
+    login: vi.fn(over.login ?? (async () => "token")),
+    destroy: vi.fn(async () => {}),
+  });
+  const setCommands = vi.fn(async (..._: unknown[]) => {});
+  const close = vi.fn(async () => {});
+  const proc = { exitCode: undefined as any, exit: vi.fn() };
+  const bot = createBot({
+    client,
+    config: {
+      token: "token",
+      ownerId: OWNER,
+      guildId: GUILD,
+      channelId: ROOM,
+      ownerNames: ["สมชาย จริงใจ"],
+    },
+    db,
+    close,
+    readSlip: read,
+    proc,
+  });
+  return {
+    ...bot,
+    client,
+    read,
+    close,
+    proc,
+    setCommands,
+    fetchMessages,
+    /** ต่อ Discord สำเร็จ */
+    async ready() {
+      await bot.start();
+      client.emit(Events.ClientReady, {
+        user: { tag: "สมุดสลิป#1" },
+        application: { commands: { set: setCommands } },
+      });
+      await vi.waitFor(() => expect(fetchMessages).toHaveBeenCalled());
+    },
+    /** มีคนส่งข้อความ และ Discord แจ้งมาที่บอท */
+    receive(m: any) {
+      room.push(m);
+      client.emit(Events.MessageCreate, m);
+    },
+  };
+}
+const saved = async () => (await listTransactions(db, {})).length;
+
+describe("เริ่มบอท", () => {
+  it("พร้อมแล้วลงทะเบียน /slip เฉพาะเซิร์ฟเวอร์ที่ตั้งไว้", async () => {
+    const bot = open();
+    await bot.ready();
+    const [commands, guild] = bot.setCommands.mock.calls[0]! as any;
+    expect(commands[0].name).toBe("slip");
+    expect(guild).toBe(GUILD);
+    expect(lines.join("\n")).toContain("พร้อมใช้งาน");
+    expect(lines.join("\n")).not.toContain("คำเตือน");
+    await bot.stop(0);
+  });
+  it("ขาดสิทธิ์ บอกชื่อสิทธิ์แล้วหยุด", async () => {
+    const bot = open({ denied: PermissionFlagsBits.AttachFiles });
+    await bot.start();
+    bot.client.emit(Events.ClientReady, {});
+    await vi.waitFor(() => expect(bot.close).toHaveBeenCalled());
+    expect(lines.join("\n")).toContain("ขาดสิทธิ์ในห้อง #สลิป: Attach Files");
+    expect(bot.proc.exitCode).toBe(1);
+    expect(bot.setCommands).not.toHaveBeenCalled();
+    expect(bot.client.listenerCount(Events.MessageCreate)).toBe(0);
+  });
+  it("ห้องอยู่คนละเซิร์ฟเวอร์กับที่ตั้งไว้ ไม่ทำงาน", async () => {
+    const bot = open({ guildId: "999" });
+    await bot.start();
+    bot.client.emit(Events.ClientReady, {});
+    await vi.waitFor(() => expect(bot.close).toHaveBeenCalled());
+    expect(bot.proc.exitCode).toBe(1);
+  });
+  it("เตือนเมื่อคนอื่นในเซิร์ฟเวอร์เห็นห้องสลิป", async () => {
+    const bot = open({ memberCount: 5, publicRoom: true });
+    await bot.ready();
+    expect(lines.join("\n")).toContain("ควรตั้งเป็นห้องส่วนตัว");
+    await bot.stop(0);
+  });
+  it.each([
+    ["Used disallowed intents", "Message Content Intent"],
+    ["An invalid token was provided.", "DISCORD_TOKEN ไม่ถูกต้อง"],
+    ["getaddrinfo ENOTFOUND discord.com", "ENOTFOUND"],
+  ])("ล็อกอินไม่ผ่านเพราะ %s", async (problem, shown) => {
+    const bot = open({
+      login: async () => {
+        throw new Error(problem);
+      },
+    });
+    await bot.start();
+    await vi.waitFor(() => expect(bot.close).toHaveBeenCalled());
+    expect(lines.join("\n")).toContain(shown);
+    expect(bot.proc.exitCode).toBe(1);
+  });
+});
+
+describe("รับข้อความ", () => {
+  it("สลิปค้างและสลิปที่มาระหว่างกำลังเปิด ถูกอ่านครบตามลำดับ", async () => {
+    room.push(message("10"));
+    const first = open();
+    await first.ready();
+    await first.stop(0);
+    expect(await saved()).toBe(0);
+
+    const [held, during] = [message("11"), message("12")];
+    room.push(held);
+    const second = open();
+    second.setCommands.mockImplementation(async () => second.receive(during));
+    await second.ready();
+    await vi.waitFor(() => expect(during.reply).toHaveBeenCalled());
+    expect(held.reply.mock.invocationCallOrder[0]).toBeLessThan(
+      during.reply.mock.invocationCallOrder[0]!,
+    );
+    expect(await saved()).toBe(2);
+    await second.stop(0);
+  });
+  it.each([Events.ShardReady, Events.ShardResume])(
+    "ต่อใหม่แล้วตามอ่านข้อความที่พลาด (%s)",
+    async (event) => {
+      const bot = open();
+      await bot.ready();
+      const missed = message("20");
+      room.push(missed);
+      bot.client.emit(event);
+      await vi.waitFor(() => expect(missed.reply).toHaveBeenCalled());
+      await bot.stop(0);
+    },
+  );
+  it("ไม่สนใจข้อความในห้องอื่นและข้อความของบอท", async () => {
+    const bot = open();
+    await bot.ready();
+    bot.fetchMessages.mockClear();
+    bot.client.emit(Events.MessageCreate, message("30", { channelId: "999" }));
+    bot.client.emit(
+      Events.MessageCreate,
+      message("31", { author: { id: "bot", bot: true } }),
+    );
+    await bot.stop(0);
+    expect(bot.fetchMessages).not.toHaveBeenCalled();
+    expect(bot.read).not.toHaveBeenCalled();
+  });
+  it("ดึงข้อความไม่สำเร็จ ลองใหม่เองใน 30 วินาทีโดยสลิปไม่หาย", async () => {
+    const bot = open();
+    await bot.ready();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    bot.fetchMessages.mockRejectedValueOnce(new Error("เน็ตหลุด"));
+    const m = message("40");
+    bot.receive(m);
+    await vi.waitFor(() =>
+      expect(lines.join("\n")).toContain("จะลองใหม่ใน 30 วินาที"),
+    );
+    expect(m.reply).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(30_000);
+    await vi.waitFor(() => expect(m.reply).toHaveBeenCalled());
+    vi.useRealTimers();
+    await bot.stop(0);
+  });
+});
+
+describe("หยุดบอท", () => {
+  it("รอสลิปที่กำลังอ่านให้บันทึกและตอบก่อน แล้วค่อยตัดการเชื่อมต่อ", async () => {
+    let finish!: () => void;
+    const bot = open({
+      read: () => new Promise((done) => (finish = () => done(slip()))),
+    });
+    await bot.ready();
+    const m = message("50");
+    bot.receive(m);
+    await vi.waitFor(() => expect(bot.read).toHaveBeenCalled());
+    const stopped = bot.stop(0);
+    await new Promise((done) => setTimeout(done, 50));
+    expect(bot.client.destroy).not.toHaveBeenCalled();
+    finish();
+    await stopped;
+    expect(m.reply).toHaveBeenCalledTimes(1);
+    expect(await saved()).toBe(1);
+    expect(bot.client.destroy).toHaveBeenCalledTimes(1);
+    expect(bot.close).toHaveBeenCalledTimes(1);
+    expect(bot.proc.exitCode).toBe(0);
+  });
+  it("อ่านค้างนานเกิน 15 วินาทีก็ปิดได้", async () => {
+    const bot = open({ read: () => new Promise(() => {}) });
+    await bot.ready();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    bot.receive(message("60"));
+    await vi.waitFor(() => expect(bot.read).toHaveBeenCalled());
+    const stopped = bot.stop(0);
+    await vi.advanceTimersByTimeAsync(14_900);
+    expect(bot.client.destroy).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(200);
+    await stopped;
+    expect(bot.close).toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(bot.proc.exit).toHaveBeenCalled();
+  });
+  it("ฐานข้อมูลไม่ตอบตอนปิด ก็ยังปิดโปรแกรมได้", async () => {
+    const bot = open();
+    await bot.ready();
+    bot.close.mockImplementation(() => new Promise(() => {}));
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    void bot.stop(0);
+    await vi.waitFor(() => expect(bot.close).toHaveBeenCalled());
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(bot.proc.exit).toHaveBeenCalled();
+  });
+  it("กด Ctrl+C ครั้งแรกรอให้เสร็จ ครั้งที่สองปิดทันที", async () => {
+    const bot = open();
+    await bot.ready();
+    bot.interrupt();
+    expect(lines.at(-1)).toContain("กำลังปิดบอท");
+    expect(bot.proc.exit).not.toHaveBeenCalled();
+    bot.interrupt();
+    expect(bot.proc.exit).toHaveBeenCalledTimes(1);
+    await bot.stop(0);
+    expect(bot.close).toHaveBeenCalledTimes(1);
+  });
+  it("เปิดบอทซ้อน ตัวเก่าหยุดเองด้วยรหัส 0 และสลิปถูกอ่านครั้งเดียว", async () => {
+    const old = open();
+    await old.ready();
+    const fresh = open();
+    await fresh.ready();
+    const m = message("70");
+    old.receive(m);
+    fresh.client.emit(Events.MessageCreate, m);
+    await vi.waitFor(() => expect(old.close).toHaveBeenCalled());
+    await vi.waitFor(() => expect(m.reply).toHaveBeenCalled());
+    expect(lines.join("\n")).toContain("มีบอทอีกตัว");
+    expect(old.proc.exitCode).toBe(0);
+    expect(old.read).not.toHaveBeenCalled();
+    expect(fresh.read).toHaveBeenCalledTimes(1);
+    await fresh.stop(0);
+  });
+  it("Discord ตัดการเชื่อมต่อถาวร หยุดพร้อมบอกสาเหตุ", async () => {
+    const bot = open();
+    await bot.ready();
+    bot.client.emit(Events.ShardDisconnect, { code: 4004 });
+    await vi.waitFor(() => expect(bot.close).toHaveBeenCalled());
+    expect(lines.join("\n")).toContain("4004");
+    expect(bot.proc.exitCode).toBe(1);
+  });
+});

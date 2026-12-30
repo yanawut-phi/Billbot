@@ -1,3 +1,5 @@
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { expect, test } from "vitest";
 import { createSlipReader, explainAiError } from "../lib/slips/read";
 
@@ -61,6 +63,33 @@ test("ไม่รับคำตอบที่ไม่ครบหรือ�
   await expect(reader(200, reply('{"is_slip":true}'))(image)).rejects.toThrow();
 });
 
+test("หมวดหมู่นอกรายการไม่ทำให้เสียทั้งสลิป และ schema ที่ส่งไปยังบังคับหมวดหมู่", async () => {
+  const seen: { url?: string; body?: any } = {};
+  const odd = JSON.stringify({ ...slip, category: "ของกิน" });
+  expect(await reader(200, reply(odd), seen)(image)).toEqual({
+    ...slip,
+    category: "อื่นๆ",
+  });
+  const schema = seen.body.response_format.schema;
+  expect(schema.required).toContain("category");
+  expect(schema.properties.category).toEqual({
+    type: "string",
+    enum: expect.arrayContaining(["อาหาร", "อื่นๆ"]),
+  });
+});
+
+test("คำตอบที่ไม่ใช่ JSON ไม่ติดไปในข้อความ error", async () => {
+  const error = await reader(
+    200,
+    reply("สมชาย ใจดี โอนเงิน"),
+  )(image).then(
+    () => null,
+    (e: Error) => e,
+  );
+  expect(error?.message).toContain("JSON");
+  expect(String(error?.stack)).not.toContain("สมชาย");
+});
+
 test("แปลข้อผิดพลาดของคีย์ โมเดล และโควตา", async () => {
   const explain = (status: number, message: string) =>
     reader(status, [{ error: { code: status, message, status: "X" } }])(
@@ -76,3 +105,35 @@ test("แปลข้อผิดพลาดของคีย์ โมเด�
   expect(quota).toContain("โควตา");
   expect(explainAiError(new Error("x"))).toBeNull();
 }, 20_000);
+
+test("Gemini ส่งหัวคำตอบแล้วเงียบกลางคัน เลิกรอตามเพดานเวลา ไม่ค้างตลอดไป", async () => {
+  let requests = 0;
+  const server = createServer((_, res) => {
+    requests++;
+    res.writeHead(200, { "content-type": "application/json" });
+    res.write('{"id":');
+  });
+  await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
+  const { port } = server.address() as AddressInfo;
+  const toServer = (async (input: any, init?: any) => {
+    const request = new Request(input, init);
+    return fetch(`http://127.0.0.1:${port}`, {
+      method: "POST",
+      body: await request.text(),
+      signal: init?.signal ?? request.signal,
+    });
+  }) as typeof fetch;
+  const read = createSlipReader({
+    apiKey: "test",
+    fetch: toServer,
+    timeoutMs: 200,
+  });
+  const error = await Promise.race([
+    read(image).catch((e: unknown) => e),
+    new Promise((done) => setTimeout(() => done("ยังค้าง"), 8_000)),
+  ]);
+  server.closeAllConnections();
+  server.close();
+  expect(explainAiError(error)).toContain("ติดต่อ Gemini ไม่ได้");
+  expect(requests).toBe(3);
+}, 12_000);

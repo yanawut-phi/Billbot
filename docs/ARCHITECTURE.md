@@ -1,0 +1,209 @@
+# สถาปัตยกรรม
+
+ปรับล่าสุด 30 ธ.ค. 2569 หลัง refactor WP-1 ถึง WP-6 วิธีติดตั้งและใช้งานอยู่ใน [README](../README.md)
+
+## ภาพรวม
+
+ระบบของผู้ใช้คนเดียว ส่งรูปสลิปใน Discord บอทให้ Gemini อ่าน บันทึกลง PostgreSQL แล้วดูบนเว็บ เว็บดูได้อย่างเดียว การแก้ไขและลบทำใน Discord
+
+```mermaid
+flowchart LR
+  owner([เจ้าของ]) -->|ส่งสลิป กดปุ่ม| discord[Discord]
+  owner -->|ดูสรุป| web[เว็บ Next.js]
+  discord <-->|gateway และ REST| bot[บอท Node.js]
+  bot -->|รูปสลิป| gemini[Gemini API]
+  bot -->|อ่านและเขียน| db[(PostgreSQL)]
+  web -->|อ่านรายการ จดการล็อกอิน| db
+```
+
+| ส่วน | เทคโนโลยี (จาก `package.json`) | รันที่ |
+|---|---|---|
+| บอท | Node 24, tsx, discord.js 14 | คอมของเจ้าของ |
+| อ่านสลิป | @google/genai 3, `gemini-3.5-flash-lite` | Google |
+| เว็บ | Next.js 16 (App Router), React 19 | Vercel ภูมิภาค `sin1` |
+| ฐานข้อมูล | PostgreSQL ผ่าน postgres.js และ Drizzle | Neon |
+| เทสต์ | Vitest 5, PGlite (Postgres ในหน่วยความจำ) | ในเครื่อง |
+
+```mermaid
+flowchart TB
+  subgraph pc[คอมของเจ้าของ]
+    bot[npm run bot]
+    env1[.env ครบทุกค่า]
+  end
+  subgraph vercel[Vercel sin1]
+    web[Next.js functions]
+    env2[DATABASE_URL, WEB_PASSWORD, SESSION_SECRET]
+  end
+  subgraph neon[Neon]
+    db[(PostgreSQL ผ่าน pooler)]
+  end
+  bot --> db
+  web --> db
+```
+
+บอทและเว็บไม่เรียกหากัน ใช้ฐานข้อมูลร่วมกันเท่านั้น
+
+## โมดูล
+
+```mermaid
+flowchart TB
+  index[bot/index] --> config[bot/config]
+  index --> bot[bot/app]
+  index --> rest[bot/rest]
+  bot --> inbox[bot/inbox]
+  bot --> handlers[bot/handlers]
+  handlers --> flow[bot/slip-flow]
+  handlers --> inter[bot/interactions]
+  inter --> flow
+  inter --> ui[bot/ui]
+  flow --> ui
+  inter --> cid[bot/custom-id]
+  ui --> cid
+  flow --> ingest[lib/slips/ingest]
+  flow --> read[lib/slips/read]
+  inter --> tx[lib/transactions]
+  ingest --> names[lib/slips/names]
+  ingest --> tx
+  ingest --> client[lib/db/client และ schema]
+  tx --> client
+  inbox --> client
+  pages[app/page, app/transactions] --> session[lib/session]
+  pages --> tx
+  session --> auth[lib/auth]
+  actions[app/actions] --> auth
+  auth --> client
+```
+
+แผนภาพละโมดูลพื้นฐาน (`categories`, `dates`, `money`, `text`) `errors` และ `bot/queue` ไว้ วัดด้วย madge: 40 โมดูล ไม่มี circular dependency
+
+| โมดูล | หน้าที่ |
+|---|---|
+| `bot/index.ts` | จุดเริ่ม: อ่าน config สร้าง client และเรียก `createBot` |
+| `bot/app.ts` | เริ่มและหยุดบอท ตรวจสิทธิ์ ต่อ event ของ Discord |
+| `bot/slip-flow.ts` | จากรูปจนได้คำตอบ: ดาวน์โหลด อ่าน บันทึก ตอบ |
+| `bot/interactions.ts` | `/slip` ปุ่ม และหน้าต่างแก้ไข |
+| `bot/custom-id.ts` | สร้างและแกะ id ของปุ่มที่เดียว |
+| `bot/handlers.ts` | ประกอบ `slip-flow` กับ `interactions` |
+| `bot/inbox.ts` | อ่านข้อความในห้องตามลำดับ จำตำแหน่ง และลองใหม่เมื่อพลาด |
+| `bot/queue.ts` | ให้งานอ่านสลิปทำทีละงาน |
+| `bot/rest.ts` | ส่งคำขอถึง Discord โดยให้เพดานเวลาครอบคลุมทั้งคำตอบ |
+| `bot/ui.ts` | สร้างข้อความ ปุ่ม และหน้าต่างแก้ไข |
+| `lib/slips/ingest.ts` | กฎการบันทึก: วันที่ ยอด สลิปซ้ำ |
+| `lib/slips/read.ts` | เรียก Gemini และตรวจรูปแบบคำตอบ |
+| `lib/slips/names.ts` | เทียบชื่อเพื่อแยกรายรับกับรายจ่าย |
+| `lib/transactions.ts` | query ของรายการและยอดรวม |
+| `lib/errors.ts` | แปลง error เป็นข้อความ log ที่ไม่มีข้อมูลบนสลิป |
+| `lib/csv.ts` | แปลงรายการเป็น CSV ที่เปิดใน Excel ได้ปลอดภัย |
+| `lib/auth.ts`, `lib/session.ts` | รหัสผ่าน จำกัดการเดา และคุกกี้ |
+| `app/` | หน้าเว็บ |
+| `scripts/` | สร้างตาราง ส่งออก CSV ลองอ่านสลิป และเว็บตัวอย่าง |
+
+### กฎการพึ่งพา
+
+- `bot/` และ `app/` เรียก `lib/` ได้ แต่ `lib/` ห้ามเรียกกลับ และ `bot/` กับ `app/` ห้ามเรียกกัน
+- `lib/session.ts` ใช้ API ของ Next จึงใช้ได้เฉพาะจาก `app/`
+- ทุกหน้าที่แสดงข้อมูลต้องเรียก `requireSession()` ก่อนอ่านฐานข้อมูล `npm run test:web` หาหน้าใหม่เองและไม่ผ่านถ้าลืม
+- งานในคิวของบอทต้องมีเพดานเวลาที่รวมการอ่านเนื้อคำตอบ เพราะงานเดียวที่ค้างทำให้บอทเงียบทั้งตัว
+- log ผ่าน `describeError()` เสมอ ห้ามพิมพ์ error ทั้งก้อน เพราะมีชื่อและยอดเงินติดมา
+
+## การไหลของข้อมูล
+
+```mermaid
+sequenceDiagram
+  actor O as เจ้าของ
+  participant D as Discord
+  participant I as Inbox และ SerialQueue
+  participant H as slip-flow
+  participant G as Gemini
+  participant P as PostgreSQL
+  O->>D: ส่งรูปสลิป
+  D->>I: MessageCreate
+  I->>P: อ่านตำแหน่งล่าสุดและ active_instance
+  I->>D: ดึงข้อความหลังตำแหน่งนั้น
+  I->>H: processMessage ทีละข้อความ
+  H->>P: รูปนี้เคยอ่านหรือยัง
+  H->>G: รูปและ JSON schema
+  G-->>H: ข้อมูลบนสลิป
+  H->>P: transaction จองรูป ตรวจซ้ำ บันทึก
+  H->>D: ตอบสรุปพร้อมปุ่ม
+  I->>P: เลื่อนตำแหน่ง
+```
+
+ถ้าขั้นใดพลาด ตำแหน่งจะไม่เลื่อน รอบถัดไปจึงทำข้อความเดิมซ้ำ โดยไม่บันทึกซ้ำเพราะจองรูปไว้แล้ว รูปที่ AI มองว่าไม่ใช่สลิปจะจำผลไว้ และอ่านใหม่เฉพาะเมื่อเจ้าของกดปุ่ม
+
+```mermaid
+flowchart LR
+  req[คำขอหน้าเว็บ] --> s{คุกกี้ถูกต้อง}
+  s -->|ไม่| login[หน้า login]
+  s -->|ใช่| parse[กรองค่าใน URL] --> q[lib/transactions] --> html[HTML จาก server]
+  login --> try[tryLogin: จดก่อนแล้วนับ] -->|ผ่าน| cookie[ตั้งคุกกี้ 30 วัน]
+```
+
+## ฐานข้อมูล
+
+```mermaid
+erDiagram
+  transactions {
+    uuid id PK
+    text type
+    bigint amount_satang
+    timestamptz occurred_at
+    text sender_name
+    text sender_bank
+    text receiver_name
+    text receiver_bank
+    text reference
+    text category
+    text note
+    text message_url
+    text dedupe_key UK
+    timestamptz created_at
+  }
+  processed_attachments {
+    text attachment_id PK
+    text outcome
+    timestamptz processed_at
+  }
+  bot_state {
+    text key PK
+    text value
+  }
+  login_failures {
+    uuid id PK
+    text ip_hash
+    timestamptz failed_at
+  }
+```
+
+ไม่มี foreign key โดยตั้งใจ `processed_attachments` ต้องอยู่ต่อแม้ลบรายการแล้ว เพื่อไม่ให้รูปเดิมถูกอ่านซ้ำ
+
+## สัญญาที่ห้ามเปลี่ยนโดยไม่วางแผน
+
+| สัญญา | รายละเอียด | ถ้าเปลี่ยน |
+|---|---|---|
+| ปุ่มใน Discord | `edit:` `delete:` `delete-yes:` `delete-no:` `type-<ประเภท>:` ตามด้วย id, `retry:<ข้อความ>[:<รูป>]`, `save:<id>` | ปุ่มในข้อความเก่ากดไม่ได้ |
+| id ของรายการ | คำนวณจาก id ของรูป (`transactionId`) | กู้คำตอบหลังบอทดับไม่ได้ |
+| `dedupe_key` | `ref:<รหัส>:<สตางค์>:<เวลา>` หรือ `data:...` | สลิปเก่าอาจถูกบันทึกซ้ำ |
+| `bot_state` | คีย์ `last_message_id` และ `active_instance` | บอทเริ่มนับใหม่ ข้ามรูปที่ค้าง |
+| คุกกี้ `slip_session` | `<หมดอายุ>.<ลายเซ็น>` | ทุกเครื่องต้องล็อกอินใหม่ |
+| URL ของเว็บ | `/?month=` และ `/transactions?month=&type=&category=&q=` | ลิงก์ที่บันทึกไว้ใช้ไม่ได้ |
+| ตัวแปรแวดล้อม | ตาม `env.example` | บอทหรือเว็บเริ่มไม่ได้ |
+
+### เงื่อนไขที่ต้องจริงเสมอ
+
+1. เฉพาะ `DISCORD_OWNER_ID` ในห้องที่ตั้งไว้เท่านั้นที่บันทึก แก้ไข หรือลบได้
+2. ไม่ล็อกอินต้องไม่เห็นข้อมูลการเงิน
+3. รูปเดียวกันบันทึกได้ไม่เกินหนึ่งรายการ
+4. เงินเก็บเป็นสตางค์จำนวนเต็มและมากกว่าศูนย์
+5. ตำแหน่งในห้องไม่ข้ามข้อความที่ยังทำไม่เสร็จ
+6. `pending` และ `transfer` ไม่นับในรายรับและรายจ่าย
+7. ผลลัพธ์ไม่ขึ้นกับ timezone ของเครื่อง ใช้เวลาไทยเสมอ
+
+## การตัดสินใจสำคัญ
+
+- **แยกบอทจากเว็บ:** การอ่านรูปในห้องอัตโนมัติต้องต่อ Discord ค้างไว้ ซึ่งฟังก์ชันของ Vercel ทำไม่ได้
+- **เว็บใช้สิทธิ์ฐานข้อมูลเดียวกับบอท:** แยก role ต้องตั้งค่าใน Neon และ Vercel เพิ่ม ยังไม่คุ้มสำหรับผู้ใช้คนเดียว
+- **ไม่เก็บรูปในฐานข้อมูล:** เก็บแค่ลิงก์ไปยังข้อความใน Discord
+- **ข้อความใหม่และข้อความค้างใช้ทางเดียวกัน:** ป้องกันข้อความใหม่ทำให้ตำแหน่งข้ามข้อความค้าง
+- **สลิปซ้ำยอมให้ตัวอักษรในรหัสต่างได้ 3 ตัว แต่ตัวเลขต้องตรง:** AI อ่านตัวอักษรคล้ายกันเพี้ยนได้
+- **สลิปที่ฝั่งเดียวไม่มีเลขอ้างอิงนับว่าซ้ำเมื่อยอด วัน และเวลาที่พิมพ์ตรงกัน:** ถ้าอ่านเวลาไม่ออกจะบันทึกแยก เพราะยืนยันไม่ได้ว่าเป็นใบเดียวกัน

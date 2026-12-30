@@ -89,6 +89,12 @@ describe("จับคู่ชื่อเจ้าของ", () => {
     expect(classify("นายสมชาย ใ***", "SOMCHAI J***", owner)).toBe("transfer");
     expect(classify(null, "ร้านกาแฟ", owner)).toBe("pending");
   });
+  it("ชื่อที่ลงท้ายด้วย X ไม่ใช่ชื่อที่ถูกปิด แต่ xxx ยังถือว่าปิด", () => {
+    const mary = ["Mary Smith"];
+    expect(classify("MARY SMITH", "MAX S.", mary)).toBe("expense");
+    expect(classify("MARY SXXX", "ร้านกาแฟ", mary)).toBe("expense");
+    expect(classify("นาย สมชาย ใxxx", "ร้านกาแฟ", owner)).toBe("expense");
+  });
 });
 
 it("ดูชนิดรูปจากเนื้อไฟล์", () => {

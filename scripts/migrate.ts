@@ -1,14 +1,10 @@
 import { drizzle } from "drizzle-orm/postgres-js";
 import { migrate } from "drizzle-orm/postgres-js/migrator";
 import postgres from "postgres";
-import { parseDatabaseUrl } from "../lib/db/client";
+import { describeError } from "../lib/errors";
+import { databaseUrl } from "./env";
 
-const raw = process.env.DATABASE_URL;
-if (!raw) {
-  console.error("ยังไม่ได้ใส่ DATABASE_URL ในไฟล์ .env");
-  process.exit(1);
-}
-const client = postgres(parseDatabaseUrl(raw), {
+const client = postgres(databaseUrl(), {
   max: 1,
   prepare: false,
   onnotice: () => {},
@@ -16,6 +12,9 @@ const client = postgres(parseDatabaseUrl(raw), {
 try {
   await migrate(drizzle(client), { migrationsFolder: "drizzle" });
   console.log("สร้างตารางในฐานข้อมูลเรียบร้อย");
+} catch (error) {
+  console.error("สร้างตารางไม่สำเร็จ:", describeError(error));
+  process.exitCode = 1;
 } finally {
   await client.end();
 }

@@ -1,0 +1,178 @@
+import { globSync } from "node:fs";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { createSession, SESSION_COOKIE, SESSION_SECONDS } from "../../lib/auth";
+import { transactions } from "../../lib/db/schema";
+import { PASSWORD, SECRET, startWeb } from "./server";
+
+/** หาจากไฟล์จริง หน้าใหม่จึงถูกตรวจเองโดยไม่ต้องมาเพิ่มในรายการ */
+const ROUTES = globSync("app/**/{page.tsx,page.ts,route.ts,route.tsx}")
+  .map((file) => file.replaceAll("\\", "/"))
+  .map(
+    (file) =>
+      file
+        .replace(/^app/, "")
+        .replace(/\/[^/]+$/, "")
+        .replace(/\/\([^)]+\)/g, "")
+        .replace(/\[[^\]]+\]/g, "1") || "/",
+  );
+const PUBLIC = ["/login"];
+const PRIVATE = ROUTES.filter((route) => !PUBLIC.includes(route));
+
+const MARKER = "ร้านลับเฉพาะเจ้าของ";
+let web: Awaited<ReturnType<typeof startWeb>>;
+
+beforeAll(async () => {
+  vi.stubEnv("WEB_PASSWORD", PASSWORD);
+  vi.stubEnv("SESSION_SECRET", SECRET);
+  web = await startWeb();
+  const row = {
+    type: "expense" as const,
+    amountSatang: 6500,
+    occurredAt: new Date(),
+    category: "อาหาร",
+  };
+  await web.db.insert(transactions).values([
+    { ...row, receiverName: MARKER, dedupeKey: "1" },
+    {
+      ...row,
+      receiverName: "<img src=x onerror=alert(1)>",
+      messageUrl: "javascript:alert(1)",
+      dedupeKey: "2",
+    },
+    {
+      ...row,
+      receiverName: "ร้านมีลิงก์",
+      messageUrl: "https://discord.com/channels/1/2/3",
+      dedupeKey: "3",
+    },
+  ]);
+});
+afterAll(() => web?.stop());
+
+const cookie = (value: string) => ({
+  headers: { cookie: `${SESSION_COOKIE}=${value}` },
+});
+const page = async (path: string) => {
+  const response = await web.get(path, cookie(createSession()));
+  return { status: response.status, html: await response.text() };
+};
+
+describe("ต้องล็อกอินก่อนเห็นข้อมูล", () => {
+  it("หาหน้าเว็บเจอ", () => {
+    expect(PRIVATE).toEqual(expect.arrayContaining(["/", "/transactions"]));
+  });
+  it.each(PRIVATE)("%s", async (route) => {
+    const expired = createSession(Date.now() - (SESSION_SECONDS + 60) * 1000);
+    const [, signature] = createSession().split(".");
+    const attempts: Record<string, RequestInit> = {
+      ไม่มีคุกกี้: {},
+      ลายเซ็นปลอม: cookie("9999999999999.AAAA"),
+      ต่ออายุเอง: cookie(`9999999999999.${signature}`),
+      หมดอายุ: cookie(expired),
+    };
+    for (const [name, init] of Object.entries(attempts)) {
+      const response = await web.get(route, init);
+      expect(await response.text(), name).not.toContain(MARKER);
+      expect(response.status, name).toBe(307);
+      expect(response.headers.get("location"), name).toMatch(/\/login$/);
+    }
+    expect((await page(route)).html).toContain(MARKER);
+  });
+  // เวลากดลิงก์ในเว็บ Next ขอเฉพาะข้อมูลของหน้าด้วย header นี้ ไม่ได้ขอ HTML
+  it.each(PRIVATE)("%s แบบขอเฉพาะข้อมูลหน้า", async (route) => {
+    const data = async (init: Record<string, string>) =>
+      (
+        await web.get(`${route}?_rsc`, { headers: { rsc: "1", ...init } })
+      ).text();
+    expect(await data({})).not.toContain(MARKER);
+    expect(await data(cookie(createSession()).headers)).toContain(MARKER);
+  });
+});
+
+describe("ล็อกอิน", () => {
+  /** ส่งฟอร์มแบบเดียวกับเบราว์เซอร์ที่ปิด JavaScript */
+  async function login(password: string, ip: string, origin?: string) {
+    const html = await (await web.get("/login")).text();
+    const body = new FormData();
+    for (const [input] of html.matchAll(/<input[^>]+type="hidden"[^>]*>/g)) {
+      const attribute = (key: string) =>
+        new RegExp(` ${key}="([^"]*)"`)
+          .exec(input)?.[1]
+          ?.replaceAll("&quot;", '"')
+          .replaceAll("&amp;", "&") ?? "";
+      body.append(attribute("name"), attribute("value"));
+    }
+    body.append("password", password);
+    const response = await web.get("/login", {
+      method: "POST",
+      body,
+      headers: { "x-forwarded-for": ip, ...(origin && { origin }) },
+    });
+    return {
+      status: response.status,
+      setCookie: response.headers.get("set-cookie"),
+      location: response.headers.get("location"),
+      html: await response.text(),
+    };
+  }
+
+  it("รหัสถูก ได้คุกกี้ที่ใช้เข้าได้และ JavaScript อ่านไม่ได้", async () => {
+    const r = await login(PASSWORD, "10.0.0.1");
+    expect(r.status).toBe(303);
+    expect(r.location).toMatch(/\/$/);
+    expect(r.setCookie).toMatch(/HttpOnly/i);
+    expect(r.setCookie).toMatch(/Secure/i);
+    expect(r.setCookie).toMatch(/SameSite=lax/i);
+    const value = r.setCookie!.split(";")[0]!.split("=")[1]!;
+    expect((await web.get("/", cookie(value))).status).toBe(200);
+  });
+  it("รหัสผิดไม่ได้คุกกี้ และผิดครบ 8 ครั้งแล้วรหัสถูกก็ยังเข้าไม่ได้", async () => {
+    for (let i = 0; i < 8; i++) {
+      const r = await login("wrong-password", "10.0.0.2");
+      expect(r.setCookie).toBeNull();
+      expect(r.html).toContain("รหัสผ่านไม่ถูกต้อง");
+    }
+    const blocked = await login(PASSWORD, "10.0.0.2");
+    expect(blocked.setCookie).toBeNull();
+    expect(blocked.html).toContain("รอ 15 นาที");
+  });
+  it("เว็บอื่นส่งฟอร์มล็อกอินมาแทนไม่ได้", async () => {
+    const r = await login(PASSWORD, "10.0.0.3", "https://evil.example");
+    expect(r.setCookie).toBeNull();
+  });
+});
+
+describe("ค่าแปลกและความผิดพลาด", () => {
+  it.each([
+    "/?month=2026-13",
+    "/?month=a&month=b",
+    "/?month=%00",
+    "/transactions?q=%00",
+    "/transactions?q=%25_%5C",
+    `/transactions?q=${encodeURIComponent("😀".repeat(300))}`,
+    "/transactions?type=x&category=%27%3B--&month=9999-99",
+    "/transactions?__proto__=1&q[]=1",
+  ])("%s", async (path) => expect((await page(path)).status).toBe(200));
+
+  it("ชื่อที่เป็น HTML แสดงเป็นข้อความ และเปิดได้เฉพาะลิงก์ของ Discord", async () => {
+    const { html } = await page("/transactions");
+    expect(html).not.toContain("<img src=x");
+    expect(html).toContain("&lt;img src=x");
+    expect(html).not.toContain('href="javascript:');
+    expect(html).toContain('href="https://discord.com/channels/1/2/3"');
+  });
+  it("ห้ามฝังในเว็บอื่นและห้ามเครื่องมือค้นหาเก็บ", async () => {
+    const { headers } = await web.get("/login");
+    expect(headers.get("x-frame-options")).toBe("DENY");
+    expect(headers.get("x-robots-tag")).toContain("noindex");
+    expect(headers.get("x-powered-by")).toBeNull();
+  });
+  it("ฐานข้อมูลล่มไม่บอกรายละเอียดภายใน และกลับมาใช้ได้เอง", async () => {
+    await web.dbDown();
+    const down = await page("/");
+    await web.dbUp();
+    expect(down.status).toBe(500);
+    expect(down.html).not.toMatch(/ECONNREFUSED|postgres:|select /i);
+    expect((await page("/")).html).toContain(MARKER);
+  });
+});

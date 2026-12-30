@@ -171,20 +171,84 @@ describe("รูปแปลกๆ", () => {
     });
     expect(read).not.toHaveBeenCalled();
   });
-  it("ข้ามไฟล์ที่ไม่ใช่รูปและรูปที่ไม่ใช่สลิปแบบเงียบๆ", async () => {
-    const { processMessage } = setup({
-      read: async () => slip({ is_slip: false }),
-    });
+  it("ข้ามไฟล์ที่ไม่ใช่รูปแบบเงียบๆ", async () => {
+    const { processMessage, read } = setup();
     const m = message([
-      image("a"),
       image("b", { contentType: "application/pdf", name: "b.pdf" }),
     ]);
     await processMessage(m);
     expect(m.reply).not.toHaveBeenCalled();
+    expect(read).not.toHaveBeenCalled();
+  });
+  it("รูปที่ AI มองว่าไม่ใช่สลิป บอกให้รู้ และกดอ่านใหม่จนบันทึกได้", async () => {
+    let isSlip = false;
+    const { processMessage, onInteraction, channel, read } = setup({
+      read: async () => slip({ is_slip: isSlip }),
+    });
+    const m = message([image("a")]);
+    channel.messages.fetch.mockResolvedValue(m);
+    await processMessage(m);
+    expect(sent(m, 0).content).toContain("ไม่ได้บันทึก");
+    expect(buttonIds(sent(m, 0))).toEqual(["retry:900:a"]);
+
+    const retry = () =>
+      onInteraction(interaction("button", { customId: "retry:900:a" }));
+    await retry();
+    expect(sent(m, 1).content).toContain("ไม่ได้บันทึก");
+    isSlip = true;
+    await retry();
+    expect(sent(m, 2).embeds).toHaveLength(1);
+    expect(await listTransactions(db, {})).toHaveLength(1);
+    await retry();
+    expect(sent(m, 3).content).toContain("บันทึกรูปนี้ไว้แล้ว");
+    expect(read).toHaveBeenCalledTimes(3);
+    expect(await listTransactions(db, {})).toHaveLength(1);
+  });
+  it("ไม่ใช่สลิปแต่ตอบไม่ได้เพราะเน็ตหลุด รอบถัดไปบอกให้โดยไม่เรียก AI ซ้ำ", async () => {
+    const { processMessage, read } = setup({
+      read: async () => slip({ is_slip: false }),
+    });
+    const m = message([image("a")]);
+    m.reply.mockRejectedValueOnce(new Error("ECONNRESET"));
+    await expect(processMessage(m)).rejects.toThrow("ECONNRESET");
+    await processMessage(m);
+    expect(sent(m, 1).content).toContain("ไม่ได้บันทึก");
+    expect(read).toHaveBeenCalledTimes(1);
   });
 });
 
 describe("ระบบภายนอกล่ม", () => {
+  it.each([
+    ["ช้าเกินไป", new DOMException("aborted", "TimeoutError")],
+    ["เน็ตหลุด", new TypeError("fetch failed")],
+    ["ลิงก์หมดอายุ", new Response("", { status: 404 })],
+  ])("โหลดรูปจาก Discord ไม่ได้ (%s) ไม่โทษ Gemini", async (_, result) => {
+    const { processMessage, read, logError } = setup({
+      file: async () => {
+        if (result instanceof Response) return result;
+        throw result;
+      },
+    });
+    const m = message([image("a")]);
+    await processMessage(m);
+    expect(sent(m).content).toContain("โหลดรูปจาก Discord ไม่สำเร็จ");
+    expect(sent(m).content).not.toContain("Gemini");
+    expect(buttonIds(sent(m))).toEqual(["retry:900:a"]);
+    expect(logError).toHaveBeenCalled();
+    expect(read).not.toHaveBeenCalled();
+  });
+  it("กดลองใหม่แต่รูปไม่อยู่ในข้อความแล้ว บอกให้ส่งใหม่ ไม่หายไปเงียบๆ", async () => {
+    const { onInteraction, channel, read } = setup();
+    channel.messages.fetch.mockResolvedValue(message([]));
+    const retry = interaction("button", { customId: "retry:900:a" });
+    await onInteraction(retry);
+    expect(retry.message.delete).not.toHaveBeenCalled();
+    expect(retry.message.edit).toHaveBeenCalledWith({
+      content: expect.stringContaining("ส่งรูปมาใหม่"),
+      components: [],
+    });
+    expect(read).not.toHaveBeenCalled();
+  });
   it("รูปหนึ่งพลาดไม่กระทบรูปอื่น และลองใหม่เฉพาะรูปที่พลาด", async () => {
     let calls = 0;
     const { processMessage, onInteraction, channel, read } = setup({
@@ -242,6 +306,25 @@ describe("ระบบภายนอกล่ม", () => {
       "https://discord.com/channels/1/2/sent",
     );
   });
+  it("/slip บันทึกแล้วแต่ใส่ลิงก์สลิปไม่ได้ ไม่บอกว่ารายการพลาด", async () => {
+    const noUpdate = new Proxy(db, {
+      get(target, key) {
+        if (key === "update")
+          return () => {
+            throw new Error("DB ล่ม");
+          };
+        const value = Reflect.get(target, key);
+        return typeof value === "function" ? value.bind(target) : value;
+      },
+    });
+    const { onInteraction, logError } = setup({ db: noUpdate });
+    const i = interaction("slip");
+    await onInteraction(i);
+    expect(i.editReply).toHaveBeenCalledTimes(1);
+    expect(i.followUp).not.toHaveBeenCalled();
+    expect(logError).toHaveBeenCalledTimes(1);
+    expect(await listTransactions(db, {})).toHaveLength(1);
+  });
   it("ฐานข้อมูลล่มตอนกดปุ่ม บอกเจ้าของแทนที่จะเงียบ", async () => {
     const down = new Proxy(
       {},
@@ -256,7 +339,9 @@ describe("ระบบภายนอกล่ม", () => {
     const edit = interaction("button", { customId: `edit:${id}` });
     await onInteraction(edit);
     expect(edit.reply).toHaveBeenCalledWith(
-      expect.objectContaining({ content: expect.stringContaining("ไม่สำเร็จ") }),
+      expect.objectContaining({
+        content: expect.stringContaining("ไม่สำเร็จ"),
+      }),
     );
     const del = interaction("button", { customId: `delete-yes:${id}` });
     await onInteraction(del);
@@ -312,5 +397,102 @@ describe("กดพร้อมกัน", () => {
       onInteraction(save),
     ]);
     expect(await listTransactions(db, {})).toHaveLength(0);
+  });
+});
+
+describe("ปุ่มและหน้าต่างแก้ไข", () => {
+  const values = {
+    type: "income",
+    category: "เดินทาง",
+    amount: "20.50",
+    date: "29/12/2569 10:00",
+    note: " แท็กซี่ ",
+  };
+  const save = (id: string, over: Partial<typeof values> = {}) => {
+    const v: Record<string, string> = { ...values, ...over };
+    return interaction("modal", {
+      customId: `save:${id}`,
+      fields: {
+        getStringSelectValues: (k: string) => [v[k]],
+        getTextInputValue: (k: string) => v[k],
+      },
+    });
+  };
+  const click = (customId: string) => interaction("button", { customId });
+  async function pending() {
+    const s = setup({
+      read: async () => slip({ sender: { name: null, bank: null } }),
+    });
+    await s.processMessage(message([image("a")]));
+    const [tx] = await listTransactions(db, {});
+    expect(tx!.type).toBe("pending");
+    return { ...s, id: tx!.id };
+  }
+  const only = async () => (await listTransactions(db, {}))[0];
+
+  it("เลือกประเภทแล้วบันทึกและเอาปุ่มเลือกออก", async () => {
+    const { onInteraction, id } = await pending();
+    const i = click(`type-expense:${id}`);
+    await onInteraction(i);
+    expect((await only())?.type).toBe("expense");
+    expect(buttonIds(i.editReply.mock.calls[0][0])).toEqual([
+      `edit:${id}`,
+      `delete:${id}`,
+    ]);
+  });
+  it("ลบต้องยืนยัน และเปลี่ยนใจได้", async () => {
+    const { onInteraction, id } = await pending();
+    const ask = click(`delete:${id}`);
+    await onInteraction(ask);
+    expect(buttonIds(ask.editReply.mock.calls[0][0])).toEqual([
+      `delete-yes:${id}`,
+      `delete-no:${id}`,
+    ]);
+    const no = click(`delete-no:${id}`);
+    await onInteraction(no);
+    expect(no.editReply.mock.calls[0][0].embeds).toHaveLength(1);
+    expect(await only()).toBeDefined();
+    const yes = click(`delete-yes:${id}`);
+    await onInteraction(yes);
+    expect(yes.editReply.mock.calls[0][0].content).toContain("ลบรายการแล้ว");
+    expect(await only()).toBeUndefined();
+    const late = click(`edit:${id}`);
+    await onInteraction(late);
+    expect(late.update.mock.calls[0][0].content).toContain("ถูกลบไปแล้ว");
+  });
+  it("เปิดหน้าต่างแก้ไขและบันทึกครบทุกช่อง", async () => {
+    const { onInteraction, id } = await pending();
+    const edit = click(`edit:${id}`);
+    await onInteraction(edit);
+    expect(edit.showModal.mock.calls[0][0].toJSON().custom_id).toBe(
+      `save:${id}`,
+    );
+    await onInteraction(save(id));
+    expect(await only()).toMatchObject({
+      type: "income",
+      category: "เดินทาง",
+      amountSatang: 2050,
+      occurredAt: new Date("2026-12-29T03:00:00Z"),
+      note: "แท็กซี่",
+    });
+  });
+  it.each([
+    [{ type: "x" }, "ประเภท"],
+    [{ category: "x" }, "หมวดหมู่"],
+    [{ amount: "ฟรี" }, "จำนวนเงิน"],
+    [{ date: "31/02/2569 10:00" }, "วันเวลา"],
+  ])("กรอก %o ผิด บอกเหตุผลและไม่แก้อะไร", async (over, reason) => {
+    const { onInteraction, id } = await pending();
+    const before = await only();
+    const i = save(id, over);
+    await onInteraction(i);
+    expect(i.reply.mock.calls[0][0].content).toContain(reason);
+    expect(await only()).toEqual(before);
+  });
+  it("ปุ่มลองใหม่จากบอทรุ่นแรกที่ไม่มี id ของรูปยังใช้ได้", async () => {
+    const { onInteraction, channel } = setup();
+    channel.messages.fetch.mockResolvedValue(message([image("a")]));
+    await onInteraction(click("retry:900"));
+    expect(await only()).toBeDefined();
   });
 });

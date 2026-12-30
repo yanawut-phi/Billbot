@@ -1,0 +1,44 @@
+import { isTxType, type TxType } from "../lib/categories";
+
+/** ข้อความเก่าใน Discord ยังมีปุ่มที่ใช้ id เหล่านี้ ถ้าเปลี่ยน ปุ่มเก่าจะกดไม่ได้ */
+const PREFIX = {
+  edit: "edit",
+  delete: "delete",
+  confirmDelete: "delete-yes",
+  cancelDelete: "delete-no",
+  save: "save",
+} as const;
+type TxAction = keyof typeof PREFIX;
+
+export const customId = {
+  edit: (txId: string) => `${PREFIX.edit}:${txId}`,
+  delete: (txId: string) => `${PREFIX.delete}:${txId}`,
+  confirmDelete: (txId: string) => `${PREFIX.confirmDelete}:${txId}`,
+  cancelDelete: (txId: string) => `${PREFIX.cancelDelete}:${txId}`,
+  save: (txId: string) => `${PREFIX.save}:${txId}`,
+  setType: (type: TxType, txId: string) => `type-${type}:${txId}`,
+  /** ระบุรูปด้วย เพราะหนึ่งข้อความมีได้หลายรูป และควรลองใหม่เฉพาะรูปที่พลาด */
+  retry: (messageId: string, attachmentId: string) =>
+    `retry:${messageId}:${attachmentId}`,
+};
+
+export type Action =
+  | { kind: TxAction; txId: string }
+  | { kind: "setType"; type: TxType; txId: string }
+  /** ปุ่มจากบอทรุ่นแรกไม่มี attachmentId หมายถึงลองใหม่ทุกรูปในข้อความ */
+  | { kind: "retry"; messageId: string; attachmentId?: string };
+
+/** ไม่รู้จักคืน null */
+export function parseCustomId(raw: string): Action | null {
+  const [prefix = "", id, attachmentId] = raw.split(":");
+  if (!id) return null;
+  if (prefix === "retry") return { kind: "retry", messageId: id, attachmentId };
+  if (prefix.startsWith("type-")) {
+    const type = prefix.slice("type-".length);
+    return isTxType(type) ? { kind: "setType", type, txId: id } : null;
+  }
+  const kind = (Object.keys(PREFIX) as TxAction[]).find(
+    (key) => PREFIX[key] === prefix,
+  );
+  return kind ? { kind, txId: id } : null;
+}

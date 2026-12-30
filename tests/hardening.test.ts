@@ -27,16 +27,16 @@ const add = (attachmentId: string, data: Partial<SlipData> = {}) =>
 
 describe("ข้อมูลแปลกจาก AI", () => {
   it("จ่ายบิลคนละเดือนที่ใช้รหัสลูกค้าเดิมไม่ถูกนับว่าซ้ำ", async () => {
-    await add("a1", { reference: "25690910025", month: 11 });
+    await add("a1", { reference: "99900000001", month: 11 });
     expect(
-      (await add("a2", { reference: "25690910025", month: 12 })).kind,
+      (await add("a2", { reference: "99900000001", month: 12 })).kind,
     ).toBe("saved");
     expect(
-      (await add("a3", { reference: "25690910025", month: 12, amount: "20" }))
+      (await add("a3", { reference: "99900000001", month: 12, amount: "20" }))
         .kind,
     ).toBe("saved");
     expect(
-      (await add("a4", { reference: "25690910025", month: 12 })).kind,
+      (await add("a4", { reference: "99900000001", month: 12 })).kind,
     ).toBe("duplicate");
   });
   it("อ่านวันที่ไม่ออกในรอบสองก็ยังรู้ว่าเป็นใบเดิม", async () => {

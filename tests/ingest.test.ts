@@ -86,6 +86,38 @@ describe("บันทึกสลิป", () => {
       "saved",
     );
   });
+  it.each([
+    ["รอบหลัง", "015364140512BTF01234", null],
+    ["รอบแรก", null, "015364140512BTF01234"],
+    ["รอบหลังได้แค่ขีด", "015364140512BTF01234", "-"],
+  ])(
+    "ใบเดิมที่อ่านเลขอ้างอิงไม่ได้%s ไม่บันทึกซ้ำ",
+    async (_, first, second) => {
+      const saved = await add("a1", { reference: first });
+      const again = await add("a2", { reference: second });
+      if (saved.kind !== "saved") throw new Error("expected saved");
+      expect(again).toMatchObject({
+        kind: "duplicate",
+        tx: { id: saved.tx.id },
+      });
+      expect(await listTransactions(db, {})).toHaveLength(1);
+    },
+  );
+  it.each<[string, Partial<SlipData>]>([
+    ["คนละนาที", { minute: 6 }],
+    ["คนละยอด", { amount: "10" }],
+    ["อ่านวันที่ไม่ออก", { day: null }],
+    ["อ่านชั่วโมงไม่ออก", { hour: null }],
+    ["อ่านนาทีไม่ออก", { minute: null }],
+  ])("ไม่มีเลขอ้างอิงและ%s ยังบันทึกแยก", async (_, over) => {
+    // รายการเดิมต้องมีเวลาเท่ากับค่าที่ได้เมื่ออ่านเวลาไม่ออก ไม่อย่างนั้นจะผ่านเพราะเวลาไม่ตรงกัน
+    const stored = {
+      ...(over.hour === null ? { hour: 0 } : {}),
+      ...(over.minute === null ? { minute: 0 } : {}),
+    };
+    await add("a1", stored);
+    expect((await add("a2", { reference: null, ...over })).kind).toBe("saved");
+  });
   it("รูปที่อ่านแล้วไม่เรียก AI อีก แม้ลบรายการไปแล้ว", async () => {
     const read = vi.fn(async () => slip());
     const r = await ingestSlip(db, read, input("a1"));
@@ -97,9 +129,22 @@ describe("บันทึกสลิป", () => {
     expect(read).toHaveBeenCalledTimes(1);
     expect((await add("a2")).kind).toBe("saved");
   });
-  it("ข้ามรูปที่ไม่ใช่สลิป", async () => {
+  it("รูปที่ไม่ใช่สลิปไม่บันทึก และอ่านใหม่เฉพาะเมื่อสั่ง", async () => {
     expect((await add("a1", { is_slip: false })).kind).toBe("not_slip");
     expect(await listTransactions(db, {})).toHaveLength(0);
+    expect((await add("a1")).kind).toBe("not_slip");
+    const again = await Promise.all([
+      add("a1", { reference: "AAA" }, { reread: true }),
+      add("a1", { reference: "BBB" }, { reread: true }),
+    ]);
+    expect(again.map((r) => r.kind).sort()).toEqual([
+      "already_processed",
+      "saved",
+    ]);
+    expect((await add("a1", {}, { reread: true })).kind).toBe(
+      "already_processed",
+    );
+    expect(await listTransactions(db, {})).toHaveLength(1);
   });
   it("อ่านวันที่ไม่ออกใช้เวลาที่ส่งและแจ้งไว้", async () => {
     expect(await add("a1", { day: null })).toMatchObject({

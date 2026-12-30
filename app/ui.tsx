@@ -1,6 +1,6 @@
 import Link from "next/link";
 import { TYPE_LABEL } from "../lib/categories";
-import { formatDay, formatTime } from "../lib/dates";
+import { dayKey, formatDay, formatTime } from "../lib/dates";
 import type { Transaction } from "../lib/db/schema";
 import { formatBaht } from "../lib/money";
 import { logout } from "./actions";
@@ -49,9 +49,7 @@ export function Ledger({
   if (items.length === 0) return <p className="empty">{empty}</p>;
   const days = new Map<string, Transaction[]>();
   for (const tx of items) {
-    const key = new Date(tx.occurredAt.getTime() + 7 * 3_600_000)
-      .toISOString()
-      .slice(0, 10);
+    const key = dayKey(tx.occurredAt);
     days.set(key, [...(days.get(key) ?? []), tx]);
   }
   return (

@@ -1,0 +1,258 @@
+import {
+  AttachmentBuilder,
+  DiscordAPIError,
+  MessageFlags,
+  RESTJSONErrorCodes,
+  type ButtonInteraction,
+  type ChatInputCommandInteraction,
+  type GuildTextBasedChannel,
+  type Interaction,
+  type ModalSubmitInteraction,
+} from "discord.js";
+import { isCategory, isTxType } from "../lib/categories";
+import { parseDateInput } from "../lib/dates";
+import type { Db } from "../lib/db/client";
+import { parseBaht } from "../lib/money";
+import { cleanText } from "../lib/text";
+import {
+  deleteTransaction,
+  getTransaction,
+  NOTE_MAX,
+  updateTransaction,
+} from "../lib/transactions";
+import type { Config } from "./config";
+import { parseCustomId } from "./custom-id";
+import type { SerialQueue } from "./queue";
+import type { Reply, SlipFlow } from "./slip-flow";
+import { confirmDelete, editModal, txMessage } from "./ui";
+
+export type InteractionDeps = {
+  db: Db;
+  config: Pick<Config, "ownerId" | "channelId">;
+  queue: SerialQueue;
+  slipChannel: () => Promise<Pick<GuildTextBasedChannel, "send" | "messages">>;
+  logError: (error: unknown) => void;
+};
+
+const GONE = { content: "รายการนี้ถูกลบไปแล้ว", embeds: [], components: [] };
+
+/** คำสั่ง /slip ปุ่ม และหน้าต่างแก้ไข */
+export function createInteractions(deps: InteractionDeps, flow: SlipFlow) {
+  const { db, config, queue, logError } = deps;
+  const retrying = new Set<string>();
+
+  async function slipCommand(
+    interaction: ChatInputCommandInteraction,
+  ): Promise<void> {
+    if (interaction.channelId !== config.channelId) {
+      await interaction.reply({
+        content: `ใช้คำสั่งนี้ในห้อง <#${config.channelId}>`,
+        flags: MessageFlags.Ephemeral,
+      });
+      return;
+    }
+    const attachment = interaction.options.getAttachment("image", true);
+    const note = interaction.options.getString("note");
+    await interaction.deferReply();
+    await queue.add(async () => {
+      let body: Reply & { files?: AttachmentBuilder[] };
+      let savedId: string | undefined;
+      try {
+        const image = await flow.load(attachment);
+        const result = await flow.ingest(
+          attachment,
+          image,
+          interaction.createdAt,
+          null,
+          note,
+        );
+        body = flow.resultMessage(result);
+        if (result.kind === "saved") {
+          savedId = result.tx.id;
+          // รูปจากคำสั่ง / ไม่แสดงในห้อง จึงแนบกลับไปเพื่อให้เปิดดูจากเว็บได้
+          body.files = [
+            new AttachmentBuilder(image.data, {
+              name: `slip.${image.mediaType.split("/")[1]}`,
+            }),
+          ];
+        }
+      } catch (error) {
+        body = {
+          content: `${flow.explain(error)}\nส่งคำสั่ง /slip ใหม่เพื่อลองอีกครั้ง`,
+        };
+      }
+      const reply = await interaction
+        .editReply(body)
+        .catch(async (error: unknown) => {
+          // คำสั่งหมดอายุใน 15 นาที ถ้าคิวยาวเกินนั้นให้ส่งเป็นข้อความธรรมดาแทน
+          logError(error);
+          return (await deps.slipChannel()).send(body);
+        });
+      // รายการบันทึกแล้ว ถ้าใส่ลิงก์ไม่ได้ก็แค่เปิดดูสลิปจากเว็บไม่ได้ ไม่ใช่รายการพลาด
+      if (savedId)
+        await updateTransaction(db, savedId, { messageUrl: reply.url }).catch(
+          logError,
+        );
+    });
+  }
+
+  async function onRetry(
+    interaction: ButtonInteraction,
+    messageId: string,
+    attachmentId?: string,
+  ): Promise<void> {
+    if (retrying.has(interaction.customId)) {
+      await interaction.deferUpdate();
+      return;
+    }
+    retrying.add(interaction.customId);
+    try {
+      // คงปุ่มไว้ ถ้าบอทดับกลางทางจะได้กดใหม่ได้
+      await interaction.update({ content: "กำลังลองอ่านใหม่…" });
+      const found = await queue.add(async () => {
+        const original = await (
+          await deps.slipChannel()
+        ).messages.fetch(messageId);
+        return flow.processMessage(original, { attachmentId });
+      });
+      if (found) await interaction.message.delete().catch(logError);
+      else
+        await interaction.message.edit({
+          content: "ไม่มีรูปนี้ในข้อความแล้ว ส่งรูปมาใหม่ได้เลย",
+          components: [],
+        });
+    } catch (error) {
+      const deleted =
+        error instanceof DiscordAPIError &&
+        error.code === RESTJSONErrorCodes.UnknownMessage;
+      if (!deleted) logError(error);
+      await interaction.message.edit(
+        deleted
+          ? {
+              content: "ข้อความที่มีรูปถูกลบไปแล้ว ส่งรูปมาใหม่ได้เลย",
+              components: [],
+            }
+          : { content: "ลองใหม่ไม่สำเร็จ รอสักครู่แล้วกดอีกครั้ง" },
+      );
+    } finally {
+      retrying.delete(interaction.customId);
+    }
+  }
+
+  async function onButton(interaction: ButtonInteraction): Promise<void> {
+    const action = parseCustomId(interaction.customId);
+    switch (action?.kind) {
+      case "retry":
+        return onRetry(interaction, action.messageId, action.attachmentId);
+      case "edit": {
+        // หน้าต่างแก้ไขต้องเปิดภายใน 3 วินาที จึง defer ก่อนไม่ได้
+        const tx = await getTransaction(db, action.txId);
+        if (tx) await interaction.showModal(editModal(tx));
+        else await interaction.update(GONE);
+        return;
+      }
+      case "delete": {
+        await interaction.deferUpdate();
+        const tx = await getTransaction(db, action.txId);
+        await interaction.editReply(
+          tx ? { components: confirmDelete(tx.id) } : GONE,
+        );
+        return;
+      }
+      case "confirmDelete":
+        await interaction.deferUpdate();
+        await deleteTransaction(db, action.txId);
+        await interaction.editReply({ ...GONE, content: "ลบรายการแล้ว" });
+        return;
+      case "cancelDelete": {
+        await interaction.deferUpdate();
+        const tx = await getTransaction(db, action.txId);
+        await interaction.editReply(tx ? txMessage(tx) : GONE);
+        return;
+      }
+      case "setType": {
+        await interaction.deferUpdate();
+        const { type, txId } = action;
+        const tx = await updateTransaction(db, txId, { type });
+        await interaction.editReply(tx ? txMessage(tx) : GONE);
+        return;
+      }
+      default:
+        throw new Error(`ไม่รู้จักปุ่ม ${interaction.customId}`);
+    }
+  }
+
+  async function onModal(interaction: ModalSubmitInteraction): Promise<void> {
+    const action = parseCustomId(interaction.customId);
+    if (action?.kind !== "save")
+      throw new Error(`ไม่รู้จักหน้าต่าง ${interaction.customId}`);
+    const fields = interaction.fields;
+    const reject = (problem: string) =>
+      interaction.reply({
+        content: `${problem} (ยังไม่ได้แก้ไข)`,
+        flags: MessageFlags.Ephemeral,
+      });
+
+    const type = fields.getStringSelectValues("type")[0] ?? "";
+    const category = fields.getStringSelectValues("category")[0] ?? "";
+    if (!isTxType(type) || !isCategory(category))
+      return void (await reject("ประเภทหรือหมวดหมู่ไม่ถูกต้อง"));
+    const amountSatang = parseBaht(fields.getTextInputValue("amount"));
+    if (amountSatang === null)
+      return void (await reject(
+        "จำนวนเงินไม่ถูกต้อง ใส่เป็นตัวเลข เช่น 1,250.50",
+      ));
+    const occurredAt = parseDateInput(fields.getTextInputValue("date"));
+    if (!occurredAt)
+      return void (await reject(
+        "วันเวลาไม่ถูกต้องหรือเป็นวันในอนาคต ใส่แบบ 30/12/2569 14:05",
+      ));
+
+    await interaction.deferUpdate();
+    const note = cleanText(fields.getTextInputValue("note"), NOTE_MAX);
+    const tx = await updateTransaction(db, action.txId, {
+      type,
+      category,
+      amountSatang,
+      occurredAt,
+      note,
+    });
+    await interaction.editReply(tx ? txMessage(tx) : GONE);
+  }
+
+  async function route(interaction: Interaction): Promise<void> {
+    if (!interaction.isRepliable()) return;
+    if (interaction.user.id !== config.ownerId) {
+      await interaction.reply({
+        content: "บอทนี้ใช้ได้เฉพาะเจ้าของ",
+        flags: MessageFlags.Ephemeral,
+      });
+      return;
+    }
+    if (interaction.isChatInputCommand() && interaction.commandName === "slip")
+      await slipCommand(interaction);
+    else if (interaction.isButton()) await onButton(interaction);
+    else if (interaction.isModalSubmit()) await onModal(interaction);
+  }
+
+  /** ไม่โยน error ออกไป และบอกเจ้าของเสมอเมื่อทำไม่สำเร็จ ไม่ให้กดแล้วเงียบ */
+  async function onInteraction(interaction: Interaction): Promise<void> {
+    try {
+      await route(interaction);
+    } catch (error) {
+      logError(error);
+      if (!interaction.isRepliable()) return;
+      const notice = {
+        content: "ทำรายการไม่สำเร็จ ลองใหม่อีกครั้ง",
+        flags: MessageFlags.Ephemeral,
+      } as const;
+      await (
+        interaction.deferred || interaction.replied
+          ? interaction.followUp(notice)
+          : interaction.reply(notice)
+      ).catch(logError);
+    }
+  }
+
+  return onInteraction;
+}

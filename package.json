@@ -3,6 +3,9 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
+  "engines": {
+    "node": "24.x"
+  },
   "scripts": {
     "dev": "next dev",
     "build": "next build",
@@ -10,9 +13,11 @@
     "bot": "tsx --env-file-if-exists=.env bot/index.ts",
     "db:generate": "drizzle-kit generate",
     "db:migrate": "tsx --env-file-if-exists=.env scripts/migrate.ts",
+    "export": "tsx --env-file-if-exists=.env scripts/export.ts",
     "slip:test": "tsx --env-file-if-exists=.env scripts/read-slip.ts",
     "demo": "tsx scripts/demo.ts",
     "test": "vitest run",
+    "test:web": "next build && vitest run --config vitest.web.config.ts",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {

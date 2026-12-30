@@ -18,10 +18,16 @@ export function parseDatabaseUrl(databaseUrl: string): string {
   return url.toString();
 }
 
+/** ค่าว่างหรือค่าที่ผิดใช้ค่าเริ่มต้น เพราะ 0 หรือ NaN ทำให้ทุก query ค้าง */
+export function poolSize(value: string | undefined): number {
+  const size = Number(value);
+  return Number.isInteger(size) && size > 0 ? size : 3;
+}
+
 export function connect(databaseUrl: string) {
   const client = postgres(parseDatabaseUrl(databaseUrl), {
     prepare: false,
-    max: Number(process.env.DB_MAX_CONNECTIONS ?? 3),
+    max: poolSize(process.env.DB_MAX_CONNECTIONS),
     // ปล่อยการเชื่อมต่อเมื่อว่าง เพื่อให้ Neon พักเครื่องได้และไม่กินโควตาฟรี
     idle_timeout: 20,
     connect_timeout: 15,

@@ -82,10 +82,12 @@ export const formatDay = (d: Date) =>
 export const formatTime = (d: Date) =>
   thai({ hour: "2-digit", minute: "2-digit" }).format(d);
 
+/** "2026-12-30" ตามเวลาไทย */
+export const dayKey = (date: Date) =>
+  new Date(date.getTime() + BANGKOK_OFFSET_MS).toISOString().slice(0, 10);
+
 /** "2026-12" ตามเวลาไทย */
-export function monthKey(date: Date): string {
-  return new Date(date.getTime() + BANGKOK_OFFSET_MS).toISOString().slice(0, 7);
-}
+export const monthKey = (date: Date) => dayKey(date).slice(0, 7);
 
 export function isMonthKey(v: string | undefined): v is string {
   return !!v && /^20\d{2}-(0[1-9]|1[0-2])$/.test(v);

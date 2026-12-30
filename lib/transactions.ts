@@ -5,6 +5,9 @@ import type { Db } from "./db/client";
 import { transactions, type Transaction } from "./db/schema";
 import { composeThai } from "./text";
 
+/** ความยาวโน้ตสูงสุด ใช้ทั้งใน /slip หน้าต่างแก้ไข และตอนบันทึก */
+export const NOTE_MAX = 200;
+
 const isUuid = (id: string) => /^[0-9a-f-]{36}$/i.test(id);
 
 export async function getTransaction(

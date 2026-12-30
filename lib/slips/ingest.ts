@@ -9,6 +9,7 @@ import {
 } from "../db/schema";
 import { parseBaht } from "../money";
 import { cleanText } from "../text";
+import { NOTE_MAX } from "../transactions";
 import { classify } from "./names";
 import type { SlipData, SlipImage, SlipReader } from "./read";
 
@@ -19,6 +20,8 @@ export type IngestInput = {
   messageUrl: string | null;
   note: string | null;
   ownerNames: string[];
+  /** เจ้าของสั่งอ่านใหม่ เพราะรอบก่อน AI มองว่าไม่ใช่สลิป */
+  reread?: boolean;
 };
 
 export type IngestResult =
@@ -89,6 +92,10 @@ function sameReference(a: string | null, b: string | null): boolean {
   );
 }
 
+/** AI อ่านรหัสไม่ออกในรอบใดรอบหนึ่ง ใช้ได้เฉพาะเมื่อยอดและเวลาที่พิมพ์ตรงกันแล้ว */
+const oneLacksReference = (a: string | null, b: string | null) =>
+  !normalizeRef(a) !== !normalizeRef(b);
+
 /** รหัสอย่างเดียวไม่พอ เพราะบิลบางแบบพิมพ์รหัสลูกค้าซึ่งซ้ำกันทุกเดือน */
 function dedupeKey(
   reference: string | null,
@@ -123,7 +130,10 @@ export async function ingestSlip(
     .select()
     .from(processedAttachments)
     .where(eq(processedAttachments.attachmentId, attachmentId));
-  if (seen) return alreadyProcessed(db);
+  if (seen?.outcome === "not_slip") {
+    // บอกผลเดิมโดยไม่เรียก AI เผื่อรอบก่อนตอบเจ้าของไม่สำเร็จ
+    if (!input.reread) return { kind: "not_slip" };
+  } else if (seen) return alreadyProcessed(db);
 
   const slip = await read(input.image);
   if (!slip.is_slip) {
@@ -140,7 +150,9 @@ export async function ingestSlip(
       ? null
       : parseBaht(slip.amount.replace(/^[\s฿]*[-+−–]/, ""));
   if (amountSatang === null)
-    throw new SlipUnreadableError("อ่านยอดเงินบนสลิปไม่ออก ลองส่งรูปที่ชัดกว่านี้");
+    throw new SlipUnreadableError(
+      "อ่านยอดเงินบนสลิปไม่ออก ลองส่งรูปที่ชัดกว่านี้",
+    );
 
   const printedDate = slipDate(slip, input.sentAt);
   const occurredAt = printedDate ?? input.sentAt;
@@ -160,7 +172,11 @@ export async function ingestSlip(
     const claimed = await t
       .insert(processedAttachments)
       .values({ attachmentId, outcome: "saved" })
-      .onConflictDoNothing()
+      .onConflictDoUpdate({
+        target: processedAttachments.attachmentId,
+        set: { outcome: "saved" },
+        setWhere: eq(processedAttachments.outcome, "not_slip"),
+      })
       .returning();
     if (claimed.length === 0) return alreadyProcessed(t);
     const duplicate = async (tx: Transaction): Promise<IngestResult> => {
@@ -180,9 +196,14 @@ export async function ingestSlip(
           printedDate ? eq(transactions.occurredAt, printedDate) : undefined,
         ),
       );
-    const twin = candidates.find((tx) =>
-      sameReference(tx.reference, reference),
-    );
+    // เวลาที่อ่านไม่ออกถูกแทนด้วย 00:00 หรือเวลาที่ส่ง จึงใช้ยืนยันว่าเป็นใบเดียวกันไม่ได้
+    const timePrinted =
+      printedDate !== null && slip.hour !== null && slip.minute !== null;
+    const twin =
+      candidates.find((tx) => sameReference(tx.reference, reference)) ??
+      candidates.find(
+        (tx) => timePrinted && oneLacksReference(tx.reference, reference),
+      );
     if (twin) return duplicate(twin);
 
     const [tx] = await t
@@ -198,7 +219,7 @@ export async function ingestSlip(
         receiverBank: cleanText(slip.receiver.bank, 100),
         reference,
         category: slip.category,
-        note: cleanText(input.note, 200) ?? cleanText(slip.memo, 200),
+        note: cleanText(input.note, NOTE_MAX) ?? cleanText(slip.memo, NOTE_MAX),
         messageUrl: input.messageUrl,
         dedupeKey: key,
       })

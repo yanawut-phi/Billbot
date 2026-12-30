@@ -3,7 +3,8 @@ import { composeThai } from "../text";
 
 const LATIN_TITLES = new Set(["MR", "MRS", "MS", "MISS"]);
 const THAI_TITLES = ["นางสาว", "น.ส.", "นส.", "ด.ช.", "ด.ญ.", "นาย", "นาง"];
-const MASK = /[*xX.•]+$/;
+/** x ตัวเดียวท้ายชื่อเป็นตัวอักษรจริง เช่น MAX ต้องมีอย่างน้อยสองตัวจึงถือว่าปิดชื่อ */
+const MASK = /(?:[*.•]|[xX]{2,})+$/;
 
 function tokens(name: string): string[][] {
   const base = composeThai(name)
