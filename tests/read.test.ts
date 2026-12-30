@@ -76,6 +76,8 @@ test("หมวดหมู่นอกรายการไม่ทำให�
     type: "string",
     enum: expect.arrayContaining(["อาหาร", "อื่นๆ"]),
   });
+  // AI ไม่รู้ว่าบัญชีไหนเป็นของเจ้าของ บอทเป็นคนจัดหมวดนี้จากชื่อเอง
+  expect(schema.properties.category.enum).not.toContain("เงินออม");
 });
 
 test("คำตอบที่ไม่ใช่ JSON ไม่ติดไปในข้อความ error", async () => {

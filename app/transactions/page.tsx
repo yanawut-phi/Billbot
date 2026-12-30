@@ -7,8 +7,15 @@ import {
   TX_TYPES,
   TYPE_LABEL,
 } from "../../lib/categories";
-import { isMonthKey } from "../../lib/dates";
+import { dayKey } from "../../lib/dates";
 import { getDb } from "../../lib/db/client";
+import { firstTransactionDay } from "../../lib/overview";
+import {
+  formatPeriod,
+  isPeriodKey,
+  periodOptions,
+  unitOf,
+} from "../../lib/periods";
 import { requireSession } from "../../lib/session";
 import {
   LIST_LIMIT,
@@ -30,19 +37,24 @@ export default async function Transactions({
   const params = await searchParams;
   const get = (key: string) =>
     typeof params[key] === "string" ? params[key].trim().slice(0, 100) : "";
-  const [month, type, category, q] = [
-    get("month"),
+  const [period, type, category, q] = [
+    // month คือชื่อเดิม เก็บไว้ให้ลิงก์ที่บันทึกไว้ยังใช้ได้
+    get("period") || get("month"),
     get("type"),
     get("category"),
     get("q"),
   ];
   const filter: Filter = {
-    month: isMonthKey(month) ? month : undefined,
+    period: isPeriodKey(period) ? period : undefined,
     type: isTxType(type) ? type : undefined,
     category: isCategory(category) ? category : undefined,
     q: q || undefined,
   };
-  const items = await listTransactions(getDb(), filter);
+  const db = getDb();
+  const [items, first] = await Promise.all([
+    listTransactions(db, filter),
+    firstTransactionDay(db),
+  ]);
   const filtered = Object.values(filter).some(Boolean);
 
   return (
@@ -61,8 +73,27 @@ export default async function Transactions({
             />
           </label>
           <label>
-            เดือน
-            <input type="month" name="month" defaultValue={filter.month} />
+            ช่วงเวลา
+            <select name="period" defaultValue={filter.period ?? ""}>
+              <option value="">ทุกช่วงเวลา</option>
+              {filter.period && unitOf(filter.period) === "day" && (
+                <option value={filter.period}>
+                  {formatPeriod(filter.period)}
+                </option>
+              )}
+              {periodOptions(first, dayKey(new Date()), filter.period).map(
+                ({ year, months }) => (
+                  <optgroup key={year} label={formatPeriod(year)}>
+                    <option value={year}>ทั้ง{formatPeriod(year)}</option>
+                    {months.map((month) => (
+                      <option key={month} value={month}>
+                        {formatPeriod(month)}
+                      </option>
+                    ))}
+                  </optgroup>
+                ),
+              )}
+            </select>
           </label>
           <label>
             ประเภท
@@ -88,18 +119,20 @@ export default async function Transactions({
         </form>
         <p className="count">
           {items.length === LIST_LIMIT
-            ? `แสดง ${LIST_LIMIT} รายการล่าสุด เลือกเดือนเพื่อดูรายการเก่ากว่านี้`
+            ? `แสดง ${LIST_LIMIT} รายการล่าสุด เลือกช่วงเวลาเพื่อดูรายการเก่ากว่านี้`
             : `พบ ${items.length} รายการ`}
           {filtered && <Link href="/transactions">ล้างตัวกรอง</Link>}
         </p>
-        <Ledger
-          items={items}
-          empty={
-            filtered
-              ? "ไม่มีรายการที่ตรงกับตัวกรอง"
-              : "ยังไม่มีรายการ ส่งรูปสลิปในห้อง Discord เพื่อเริ่มบันทึก"
-          }
-        />
+        <div className="card">
+          <Ledger
+            items={items}
+            empty={
+              filtered
+                ? "ไม่มีรายการที่ตรงกับตัวกรอง"
+                : "ยังไม่มีรายการ ส่งรูปสลิปในห้อง Discord เพื่อเริ่มบันทึก"
+            }
+          />
+        </div>
       </main>
     </>
   );

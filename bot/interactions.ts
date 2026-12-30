@@ -9,7 +9,13 @@ import {
   type Interaction,
   type ModalSubmitInteraction,
 } from "discord.js";
-import { isCategory, isTxType } from "../lib/categories";
+import {
+  isCategory,
+  isTxType,
+  reconcile,
+  SAVINGS,
+  WITHDRAWAL,
+} from "../lib/categories";
 import { parseDateInput } from "../lib/dates";
 import type { Db } from "../lib/db/client";
 import { parseBaht } from "../lib/money";
@@ -22,6 +28,7 @@ import {
 } from "../lib/transactions";
 import type { Config } from "./config";
 import { parseCustomId } from "./custom-id";
+import { createIncomeCommand } from "./income";
 import type { SerialQueue } from "./queue";
 import type { Reply, SlipFlow } from "./slip-flow";
 import { confirmDelete, editModal, txMessage } from "./ui";
@@ -36,12 +43,23 @@ export type InteractionDeps = {
 
 const GONE = { content: "รายการนี้ถูกลบไปแล้ว", embeds: [], components: [] };
 
-/** คำสั่ง /slip ปุ่ม และหน้าต่างแก้ไข */
+/** คำสั่ง / ปุ่ม และหน้าต่างแก้ไข */
 export function createInteractions(deps: InteractionDeps, flow: SlipFlow) {
   const { db, config, queue, logError } = deps;
   const retrying = new Set<string>();
 
-  async function slipCommand(
+  /** คำสั่งหมดอายุใน 15 นาที ถ้าคิวยาวเกินนั้นให้ส่งเป็นข้อความธรรมดาแทน */
+  const deliver = (
+    interaction: ChatInputCommandInteraction,
+    body: Reply & { files?: AttachmentBuilder[] },
+  ) =>
+    interaction.editReply(body).catch(async (error: unknown) => {
+      logError(error);
+      return (await deps.slipChannel()).send(body);
+    });
+  const incomeCommand = createIncomeCommand(db, deliver, logError);
+
+  async function onCommand(
     interaction: ChatInputCommandInteraction,
   ): Promise<void> {
     if (interaction.channelId !== config.channelId) {
@@ -51,6 +69,14 @@ export function createInteractions(deps: InteractionDeps, flow: SlipFlow) {
       });
       return;
     }
+    if (interaction.commandName === "slip") await slipCommand(interaction);
+    else if (interaction.commandName === "income")
+      await incomeCommand(interaction);
+  }
+
+  async function slipCommand(
+    interaction: ChatInputCommandInteraction,
+  ): Promise<void> {
     const attachment = interaction.options.getAttachment("image", true);
     const note = interaction.options.getString("note");
     await interaction.deferReply();
@@ -81,13 +107,7 @@ export function createInteractions(deps: InteractionDeps, flow: SlipFlow) {
           content: `${flow.explain(error)}\nส่งคำสั่ง /slip ใหม่เพื่อลองอีกครั้ง`,
         };
       }
-      const reply = await interaction
-        .editReply(body)
-        .catch(async (error: unknown) => {
-          // คำสั่งหมดอายุใน 15 นาที ถ้าคิวยาวเกินนั้นให้ส่งเป็นข้อความธรรมดาแทน
-          logError(error);
-          return (await deps.slipChannel()).send(body);
-        });
+      const reply = await deliver(interaction, body);
       // รายการบันทึกแล้ว ถ้าใส่ลิงก์ไม่ได้ก็แค่เปิดดูสลิปจากเว็บไม่ได้ ไม่ใช่รายการพลาด
       if (savedId)
         await updateTransaction(db, savedId, { messageUrl: reply.url }).catch(
@@ -173,7 +193,20 @@ export function createInteractions(deps: InteractionDeps, flow: SlipFlow) {
       case "setType": {
         await interaction.deferUpdate();
         const { type, txId } = action;
-        const tx = await updateTransaction(db, txId, { type });
+        const tx = await updateTransaction(db, txId, {
+          type,
+          ...(type === "transfer" && { category: SAVINGS }),
+        });
+        await interaction.editReply(tx ? txMessage(tx) : GONE);
+        return;
+      }
+      case "deposit":
+      case "withdraw": {
+        await interaction.deferUpdate();
+        const tx = await updateTransaction(db, action.txId, {
+          type: "transfer",
+          category: action.kind === "deposit" ? SAVINGS : WITHDRAWAL,
+        });
         await interaction.editReply(tx ? txMessage(tx) : GONE);
         return;
       }
@@ -210,9 +243,9 @@ export function createInteractions(deps: InteractionDeps, flow: SlipFlow) {
 
     await interaction.deferUpdate();
     const note = cleanText(fields.getTextInputValue("note"), NOTE_MAX);
+    const before = await getTransaction(db, action.txId);
     const tx = await updateTransaction(db, action.txId, {
-      type,
-      category,
+      ...reconcile({ type, category }, before),
       amountSatang,
       occurredAt,
       note,
@@ -229,8 +262,7 @@ export function createInteractions(deps: InteractionDeps, flow: SlipFlow) {
       });
       return;
     }
-    if (interaction.isChatInputCommand() && interaction.commandName === "slip")
-      await slipCommand(interaction);
+    if (interaction.isChatInputCommand()) await onCommand(interaction);
     else if (interaction.isButton()) await onButton(interaction);
     else if (interaction.isModalSubmit()) await onModal(interaction);
   }

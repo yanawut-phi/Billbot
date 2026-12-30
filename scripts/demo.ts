@@ -6,8 +6,9 @@ import { PGLiteSocketServer } from "@electric-sql/pglite-socket";
 import { drizzle } from "drizzle-orm/pglite";
 import { migrate } from "drizzle-orm/pglite/migrator";
 import type { TxType } from "../lib/categories";
-import { monthRange, monthKey } from "../lib/dates";
+import { monthKey } from "../lib/dates";
 import { transactions } from "../lib/db/schema";
+import { periodRange, shiftPeriod } from "../lib/periods";
 
 const PASSWORD = "demo-password";
 const pg = new PGlite();
@@ -15,14 +16,19 @@ const db = drizzle(pg);
 await migrate(db, { migrationsFolder: "drizzle" });
 
 const me = "นาย ตัวอย่าง ทดลอง";
-const rows: [
+const MONTHS = 14;
+const DAY_MS = 86_400_000;
+
+type Row = [
   day: number,
   type: TxType,
   baht: number,
-  other: string,
+  /** null = พิมพ์เองด้วย /income */
+  other: string | null,
   category: string,
   note?: string,
-][] = [
+];
+const monthly: Row[] = [
   [
     1,
     "income",
@@ -32,29 +38,74 @@ const rows: [
     "เงินเดือน",
   ],
   [1, "expense", 6500, "หอพักบ้านสวน", "ที่พัก", "ค่าห้อง"],
-  [2, "expense", 65, "ร้านข้าวแกงป้าแดง", "อาหาร"],
-  [2, "transfer", 3000, me, "อื่นๆ", "เข้าบัญชีเก็บเงิน"],
+  [2, "transfer", 3000, me, "เงินออม", "เข้าบัญชีเก็บเงิน"],
   [3, "expense", 1284.5, "การไฟฟ้านครหลวง", "บิลและค่าบริการ"],
-  [4, "expense", 89, "ร้านก๋วยเตี๋ยวเรือลุงหมาน", "อาหาร"],
-  [4, "expense", 1590, "ร้านหนังสือริมทาง", "การศึกษา", "หนังสือเรียน"],
-  [5, "pending", 450, "น.ส. มาลี ก***", "โอนให้คนอื่น"],
-  [5, "income", 1200, "นาย ปิติ ส***", "อื่นๆ", "คืนเงินค่าตั๋ว"],
-  [6, "expense", 320, "รถไฟฟ้า", "เดินทาง", "เติมบัตร"],
-  [6, "expense", 215, "ร้านกาแฟหน้ามอ", "อาหาร"],
 ];
-const month = monthRange(monthKey(new Date())).from.getTime();
+/** รายการเฉพาะบางเดือน นับย้อนจากเดือนนี้ */
+const special: Record<number, Row[]> = {
+  [MONTHS - 1]: [
+    [1, "transfer", 5200, null, "ยอดยกมา"],
+    [1, "transfer", 40000, null, "เงินออมยกมา"],
+  ],
+  // เดือนที่จ่ายเกินจนต้องใช้เงินออม
+  1: [[18, "expense", 189000, "ร้านรถมือสองพี่ชัย", "เดินทาง", "รถยนต์"]],
+  0: [
+    [4, "expense", 1590, "ร้านหนังสือริมทาง", "การศึกษา", "หนังสือเรียน"],
+    [5, "pending", 450, "น.ส. มาลี ก***", "โอนให้คนอื่น"],
+    [5, "income", 1200, "นาย ปิติ ส***", "อื่นๆ", "คืนเงินค่าตั๋ว"],
+    [15, "income", 3500, null, "เงินเดือนและรายได้", "สอนพิเศษ"],
+    [20, "transfer", 2000, me, "ถอนเงินออม", "จ่ายค่าเทอมน้อง"],
+  ],
+};
+const daily: [other: string, category: string, from: number, to: number][] = [
+  ["ร้านข้าวแกงป้าแดง", "อาหาร", 45, 90],
+  ["ร้านก๋วยเตี๋ยวเรือลุงหมาน", "อาหาร", 60, 180],
+  ["ร้านกาแฟหน้ามอ", "อาหาร", 55, 220],
+  ["รถไฟฟ้า", "เดินทาง", 30, 320],
+  ["ร้านสะดวกซื้อปากซอย", "ช้อปปิ้ง", 40, 450],
+  ["คลินิกหมอใจดี", "สุขภาพ", 300, 900],
+  ["โรงหนังกลางเมือง", "บันเทิง", 180, 520],
+  ["นาย ปิติ ส***", "โอนให้คนอื่น", 100, 600],
+];
+// สุ่มแบบกำหนดจุดเริ่ม เปิดกี่ครั้งก็ได้ข้อมูลชุดเดิม
+let seed = 7;
+const random = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+
+const now = Date.now();
+const current = monthKey(new Date(now));
+const rows: { at: number; row: Row }[] = [];
+for (let back = MONTHS - 1; back >= 0; back--) {
+  const { from, to } = periodRange(shiftPeriod(current, -back));
+  const add = (row: Row, hour: number) =>
+    rows.push({
+      at: from.getTime() + (row[0] - 1) * DAY_MS + hour * 3_600_000,
+      row,
+    });
+  for (const row of [...monthly, ...(special[back] ?? [])])
+    add(row, 9 + random() * 3);
+  for (let day = 1; from.getTime() + day * DAY_MS <= to.getTime(); day++)
+    for (let n = Math.floor(random() * 3.2); n > 0; n--) {
+      const [other, category, low, high] =
+        daily[Math.floor(random() ** 1.6 * daily.length)]!;
+      const baht = Math.round(low + random() * (high - low));
+      add([day, "expense", baht, other, category], 8 + random() * 13);
+    }
+}
 await db.insert(transactions).values(
-  rows.map(([day, type, baht, other, category, note], i) => ({
-    type,
-    amountSatang: Math.round(baht * 100),
-    occurredAt: new Date(month + ((day - 1) * 24 + 8 + i) * 3_600_000),
-    senderName: type === "income" ? other : type === "pending" ? null : me,
-    receiverName: type === "income" ? me : other,
-    category,
-    note,
-    messageUrl: "https://discord.com/channels/0/0/0",
-    dedupeKey: `demo:${i}`,
-  })),
+  rows
+    .filter(({ at }) => at <= now)
+    .map(({ at, row: [, type, baht, other, category, note] }, i) => ({
+      type,
+      amountSatang: Math.round(baht * 100),
+      occurredAt: new Date(at),
+      senderName:
+        type === "income" ? other : type === "pending" || !other ? null : me,
+      receiverName: type === "income" ? me : other,
+      category,
+      note,
+      messageUrl: other && "https://discord.com/channels/0/0/0",
+      dedupeKey: `${other ? "demo" : "manual"}:${i}`,
+    })),
 );
 
 const server = new PGLiteSocketServer({

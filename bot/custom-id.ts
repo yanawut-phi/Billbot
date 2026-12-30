@@ -7,6 +7,8 @@ const PREFIX = {
   confirmDelete: "delete-yes",
   cancelDelete: "delete-no",
   save: "save",
+  deposit: "deposit",
+  withdraw: "withdraw",
 } as const;
 type TxAction = keyof typeof PREFIX;
 
@@ -16,6 +18,8 @@ export const customId = {
   confirmDelete: (txId: string) => `${PREFIX.confirmDelete}:${txId}`,
   cancelDelete: (txId: string) => `${PREFIX.cancelDelete}:${txId}`,
   save: (txId: string) => `${PREFIX.save}:${txId}`,
+  deposit: (txId: string) => `${PREFIX.deposit}:${txId}`,
+  withdraw: (txId: string) => `${PREFIX.withdraw}:${txId}`,
   setType: (type: TxType, txId: string) => `type-${type}:${txId}`,
   /** ระบุรูปด้วย เพราะหนึ่งข้อความมีได้หลายรูป และควรลองใหม่เฉพาะรูปที่พลาด */
   retry: (messageId: string, attachmentId: string) =>

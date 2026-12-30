@@ -1,7 +1,7 @@
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { editModal, txMessage } from "../bot/ui";
 import { createSession, isValidSession } from "../lib/auth";
-import { CATEGORIES } from "../lib/categories";
+import { SLIP_CATEGORIES } from "../lib/categories";
 import { toCsv } from "../lib/csv";
 import { formatDateInput, parseDateInput } from "../lib/dates";
 import type { Db } from "../lib/db/client";
@@ -102,7 +102,7 @@ describe("สลิปมั่ว", () => {
         receiver: { name: pick(names), bank: pick(names) },
         reference: pick(references),
         memo: pick(names),
-        category: pick(CATEGORIES),
+        category: pick(SLIP_CATEGORIES),
       });
       try {
         const result = await ingestSlip(db, async () => data, {

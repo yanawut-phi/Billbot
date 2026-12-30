@@ -3,12 +3,11 @@ import {
   bangkokDate,
   formatDateInput,
   monthKey,
-  monthRange,
   parseDateInput,
-  shiftMonth,
   toChristianYear,
 } from "../lib/dates";
 import { formatBaht, parseBaht } from "../lib/money";
+import { periodRange, shiftPeriod } from "../lib/periods";
 import { sniffImage } from "../lib/slips/image";
 import { classify, isOwnerName } from "../lib/slips/names";
 
@@ -59,10 +58,10 @@ describe("วันที่", () => {
   });
   it("ขอบเดือนยึดเวลาไทย", () => {
     expect(monthKey(new Date("2026-12-31T17:00:00Z"))).toBe("2027-01");
-    expect(monthRange("2026-12").to.toISOString()).toBe(
+    expect(periodRange("2026-12").to.toISOString()).toBe(
       "2026-12-31T17:00:00.000Z",
     );
-    expect(shiftMonth("2026-01", -1)).toBe("2025-12");
+    expect(shiftPeriod("2026-01", -1)).toBe("2025-12");
   });
 });
 

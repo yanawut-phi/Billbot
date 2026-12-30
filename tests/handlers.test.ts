@@ -476,6 +476,62 @@ describe("ปุ่มและหน้าต่างแก้ไข", () => {
       note: "แท็กซี่",
     });
   });
+  it("กดว่าโอนให้ตัวเอง จัดเป็นเงินออม", async () => {
+    const { onInteraction, id } = await pending();
+    await onInteraction(click(`type-transfer:${id}`));
+    expect(await only()).toMatchObject({
+      type: "transfer",
+      category: "เงินออม",
+    });
+  });
+  it("แก้ประเภทเป็นโอนให้ตัวเองโดยไม่แตะหมวด จัดเป็นเงินออม", async () => {
+    const { onInteraction, id } = await pending();
+    const { category } = (await only())!;
+    await onInteraction(save(id, { type: "transfer", category }));
+    expect(await only()).toMatchObject({
+      type: "transfer",
+      category: "เงินออม",
+    });
+  });
+  it("ปุ่มสลับระหว่างออมกับถอน แก้ได้ทั้งสองทางโดยยอดไม่เปลี่ยน", async () => {
+    const { onInteraction, id } = await pending();
+    await onInteraction(click(`type-transfer:${id}`));
+    const { amountSatang } = (await only())!;
+    const i = click(`withdraw:${id}`);
+    await onInteraction(i);
+    const withdrawn = { type: "transfer", category: "ถอนเงินออม" };
+    expect(await only()).toMatchObject({ ...withdrawn, amountSatang });
+    expect(buttonIds(i.editReply.mock.calls[0][0])).toEqual([
+      `deposit:${id}`,
+      `edit:${id}`,
+      `delete:${id}`,
+    ]);
+    await onInteraction(click(`deposit:${id}`));
+    expect(await only()).toMatchObject({ category: "เงินออม", amountSatang });
+  });
+  it("กดปุ่มถอนหลังรายการถูกลบ บอกว่าลบแล้ว", async () => {
+    const { onInteraction, id } = await pending();
+    await onInteraction(click(`delete-yes:${id}`));
+    const i = click(`withdraw:${id}`);
+    await onInteraction(i);
+    expect(i.editReply.mock.calls[0][0].content).toContain("ถูกลบไปแล้ว");
+  });
+  it("เลือกหมวดเงินออมในหน้าต่างแก้ไข ไม่ถูกนับเป็นรายจ่าย", async () => {
+    const { onInteraction, id } = await pending();
+    await onInteraction(save(id, { type: "expense", category: "เงินออม" }));
+    expect(await only()).toMatchObject({
+      type: "transfer",
+      category: "เงินออม",
+    });
+  });
+  it("เลือกหมวดอื่นให้การโอนให้ตัวเองได้ และแก้ซ้ำแล้วไม่ถูกเปลี่ยนกลับ", async () => {
+    const { onInteraction, id } = await pending();
+    const other = { type: "transfer", category: "อื่นๆ" };
+    await onInteraction(save(id, other));
+    expect(await only()).toMatchObject(other);
+    await onInteraction(save(id, { ...other, amount: "30" }));
+    expect(await only()).toMatchObject({ ...other, amountSatang: 3000 });
+  });
   it.each([
     [{ type: "x" }, "ประเภท"],
     [{ category: "x" }, "หมวดหมู่"],
@@ -494,5 +550,136 @@ describe("ปุ่มและหน้าต่างแก้ไข", () => {
     channel.messages.fetch.mockResolvedValue(message([image("a")]));
     await onInteraction(click("retry:900"));
     expect(await only()).toBeDefined();
+  });
+});
+
+describe("/income", () => {
+  const income = (options: Record<string, string>, over = {}) =>
+    interaction("slip", {
+      commandName: "income",
+      id: "700",
+      options: { getString: (name: string) => options[name] ?? null },
+      ...over,
+    });
+  const all = () => listTransactions(db, {});
+
+  it("บันทึกรายรับโดยไม่ต้องมีสลิป ใช้เวลาที่ส่งคำสั่ง", async () => {
+    const { onInteraction, read } = setup();
+    const i = income({ amount: "28,000", note: " เงินเดือนธันวาคม " });
+    await onInteraction(i);
+    const [tx, ...rest] = await all();
+    expect(rest).toEqual([]);
+    expect(tx).toMatchObject({
+      type: "income",
+      category: "เงินเดือนและรายได้",
+      amountSatang: 2800000,
+      occurredAt: i.createdAt,
+      note: "เงินเดือนธันวาคม",
+      messageUrl: null,
+    });
+    expect(buttonIds(i.editReply.mock.calls[0][0])).toEqual([
+      `edit:${tx!.id}`,
+      `delete:${tx!.id}`,
+    ]);
+    expect(read).not.toHaveBeenCalled();
+  });
+  it.each([
+    ["25/12/2569", "2026-12-24T17:00:00Z"],
+    ["25/12/69", "2026-12-24T17:00:00Z"],
+    ["๒๕/๑๒/๒๕๖๙ 09:30", "2026-12-25T02:30:00Z"],
+  ])("ระบุวันที่ %s ได้", async (date, at) => {
+    const { onInteraction } = setup();
+    await onInteraction(income({ amount: "100", date }));
+    expect((await all())[0]!.occurredAt).toEqual(new Date(at));
+  });
+  it("เงินที่มีก่อนเริ่มใช้ระบบ ลงต้นวันของรายการแรก ไม่ใช่วันนี้", async () => {
+    const { processMessage, onInteraction } = setup({
+      read: async () => slip({ day: 5 }),
+    });
+    await processMessage(message([image("a")]));
+    await onInteraction(income({ amount: "5000", kind: "opening" }));
+    await onInteraction(
+      income({ amount: "9000", kind: "savings" }, { id: "701" }),
+    );
+    const added = (await all()).filter((tx) => tx.type === "transfer");
+    expect(added.map((tx) => [tx.category, tx.amountSatang]).sort()).toEqual([
+      ["ยอดยกมา", 500000],
+      ["เงินออมยกมา", 900000],
+    ]);
+    for (const tx of added)
+      expect(tx.occurredAt).toEqual(new Date("2026-12-04T17:00:00Z"));
+  });
+  it("ยังไม่มีรายการเลย เงินที่มีอยู่ลงต้นวันนี้", async () => {
+    const { onInteraction } = setup();
+    await onInteraction(income({ amount: "5000", kind: "opening" }));
+    expect((await all())[0]!.occurredAt).toEqual(
+      new Date("2026-12-29T17:00:00Z"),
+    );
+  });
+  it.each([
+    [{ amount: "ฟรี" }, "จำนวนเงิน"],
+    [{ amount: "-500" }, "จำนวนเงิน"],
+    [{ amount: "0" }, "จำนวนเงิน"],
+    [{ amount: "100", date: "31/02/2569" }, "วันที่"],
+    [{ amount: "100", date: "01/01/2599" }, "วันที่"],
+    [{ amount: "100", kind: "toString" }, "ชนิด"],
+  ])("กรอก %o ผิด บอกเหตุผลและไม่บันทึก", async (options, reason) => {
+    const { onInteraction } = setup();
+    const i = income(options);
+    await onInteraction(i);
+    expect(i.reply.mock.calls[0][0]).toMatchObject({
+      content: expect.stringContaining(reason),
+      flags: MessageFlags.Ephemeral,
+    });
+    expect(await all()).toEqual([]);
+  });
+  it("คนอื่นหรือห้องอื่นใช้ไม่ได้", async () => {
+    const { onInteraction } = setup();
+    await onInteraction(income({ amount: "100" }, { user: { id: "999" } }));
+    const elsewhere = income({ amount: "100" }, { channelId: "333" });
+    await onInteraction(elsewhere);
+    expect(elsewhere.reply.mock.calls[0][0].content).toContain(ROOM);
+    expect(await all()).toEqual([]);
+  });
+  it("คำสั่งเดิมมาซ้ำ บันทึกครั้งเดียว", async () => {
+    const { onInteraction } = setup();
+    await Promise.all([
+      onInteraction(income({ amount: "100" })),
+      onInteraction(income({ amount: "100" })),
+    ]);
+    expect(await all()).toHaveLength(1);
+  });
+  it("บันทึกแล้วแต่ตอบไม่ได้ ไม่บอกว่าไม่สำเร็จ เพราะจะทำให้พิมพ์ซ้ำ", async () => {
+    const { onInteraction, channel } = setup();
+    const failing = () =>
+      income(
+        { amount: "100" },
+        { editReply: vi.fn(async () => Promise.reject(discordError(404))) },
+      );
+    const first = failing();
+    await onInteraction(first);
+    expect(channel.send).toHaveBeenCalledTimes(1);
+    channel.send.mockRejectedValue(discordError(500));
+    const second = failing();
+    await onInteraction(second);
+    for (const i of [first, second]) {
+      expect(i.followUp).not.toHaveBeenCalled();
+      expect(i.reply).not.toHaveBeenCalled();
+    }
+    expect(await all()).toHaveLength(1);
+  });
+  it("บันทึกไม่ได้ บอกว่าไม่สำเร็จ", async () => {
+    const broken = new Proxy(db, {
+      get: (target, key) =>
+        key === "insert"
+          ? () => {
+              throw new Error("ฐานข้อมูลล่ม");
+            }
+          : Reflect.get(target, key),
+    });
+    const { onInteraction } = setup({ db: broken });
+    const i = income({ amount: "100" });
+    await onInteraction(i);
+    expect(i.followUp.mock.calls[0][0].content).toContain("ไม่สำเร็จ");
   });
 });

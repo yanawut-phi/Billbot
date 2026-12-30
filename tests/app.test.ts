@@ -160,11 +160,13 @@ function open(
 const saved = async () => (await listTransactions(db, {})).length;
 
 describe("เริ่มบอท", () => {
-  it("พร้อมแล้วลงทะเบียน /slip เฉพาะเซิร์ฟเวอร์ที่ตั้งไว้", async () => {
+  it("พร้อมแล้วลงทะเบียน /slip และ /income เฉพาะเซิร์ฟเวอร์ที่ตั้งไว้", async () => {
     const bot = open();
     await bot.ready();
     const [commands, guild] = bot.setCommands.mock.calls[0]! as any;
-    expect(commands[0].name).toBe("slip");
+    expect(commands.map((c: any) => c.name)).toEqual(["slip", "income"]);
+    for (const command of commands)
+      expect(() => command.toJSON()).not.toThrow();
     expect(guild).toBe(GUILD);
     expect(lines.join("\n")).toContain("พร้อมใช้งาน");
     expect(lines.join("\n")).not.toContain("คำเตือน");

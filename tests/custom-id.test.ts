@@ -23,6 +23,14 @@ it("แกะ id ที่สร้างเองได้ครบทุกแ
     kind: "save",
     txId: "t",
   });
+  expect(parseCustomId(customId.deposit("t"))).toEqual({
+    kind: "deposit",
+    txId: "t",
+  });
+  expect(parseCustomId(customId.withdraw("t"))).toEqual({
+    kind: "withdraw",
+    txId: "t",
+  });
   expect(parseCustomId(customId.setType("transfer", "t"))).toEqual({
     kind: "setType",
     type: "transfer",

@@ -13,6 +13,7 @@ import type { SlipReader } from "../lib/slips/read";
 import { NOTE_MAX } from "../lib/transactions";
 import type { Config } from "./config";
 import { createHandlers } from "./handlers";
+import { incomeCommandDefinition } from "./income";
 import { Inbox, PAGE_SIZE, Retrier } from "./inbox";
 import { SerialQueue } from "./queue";
 
@@ -182,7 +183,7 @@ export function createBot({
         const channel = await slipChannel();
         checkPermissions(channel);
         await ready.application.commands.set(
-          [slipCommandDefinition],
+          [slipCommandDefinition, incomeCommandDefinition],
           config.guildId,
         );
         await inbox.claim();

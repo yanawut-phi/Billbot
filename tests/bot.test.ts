@@ -37,6 +37,35 @@ it("ข้อความสรุปมีปุ่มแก้ไขกับ�
   expect(embed.title).toBe("รายจ่าย -1,250.50 บาท");
   expect(embed.fields?.[0]?.value).toContain("\\*\\*\\*");
 });
+it("โอนให้ตัวเองมีปุ่มสลับระหว่างออมกับถอน และหัวข้อบอกว่าเป็นแบบไหน", () => {
+  const own = (category: string): Transaction => ({
+    ...tx,
+    type: "transfer",
+    category,
+  });
+  expect(labels(own("เงินออม"))).toEqual([["ถอนเงินออม", "แก้ไข", "ลบ"]]);
+  expect(labels(own("ถอนเงินออม"))).toEqual([["เงินออม", "แก้ไข", "ลบ"]]);
+  expect(labels(own("อื่นๆ"))).toEqual([
+    ["เงินออม", "ถอนเงินออม", "แก้ไข", "ลบ"],
+  ]);
+  expect(labels(own("ยอดยกมา"))).toEqual([["แก้ไข", "ลบ"]]);
+  expect(txMessage(own("ถอนเงินออม")).embeds[0]!.toJSON().title).toBe(
+    "ถอนเงินออม 1,250.50 บาท",
+  );
+  expect(txMessage(own("เงินออม")).content).toContain("ถอน");
+  expect(txMessage(own("ถอนเงินออม")).content).toBe("");
+});
+it("รายการที่พิมพ์เองไม่แสดงช่องผู้โอนกับผู้รับที่ไม่มีข้อมูล", () => {
+  const names = (t: Transaction) =>
+    txMessage(t)
+      .embeds[0]!.toJSON()
+      .fields!.map((f) => f.name);
+  expect(names({ ...tx, senderName: null, dedupeKey: "manual:1" })).toEqual([
+    "วันเวลา",
+    "หมวดหมู่",
+  ]);
+  expect(names({ ...tx, senderName: null })).toContain("จาก");
+});
 it("id ของปุ่มเหมือนเดิมทุกตัวอักษร เพราะปุ่มในข้อความเก่าใน Discord ยังใช้อยู่", () => {
   const ids = (rows: { toJSON(): any }[]) =>
     rows.flatMap((r) => r.toJSON().components.map((c: any) => c.custom_id));

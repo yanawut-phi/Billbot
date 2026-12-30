@@ -1,7 +1,9 @@
 import { globSync } from "node:fs";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { createSession, SESSION_COOKIE, SESSION_SECONDS } from "../../lib/auth";
+import { dayKey } from "../../lib/dates";
 import { transactions } from "../../lib/db/schema";
+import { formatPeriod } from "../../lib/periods";
 import { PASSWORD, SECRET, startWeb } from "./server";
 
 /** หาจากไฟล์จริง หน้าใหม่จึงถูกตรวจเองโดยไม่ต้องมาเพิ่มในรายการ */
@@ -46,6 +48,30 @@ beforeAll(async () => {
       dedupeKey: "3",
     },
   ]);
+  // เดือนที่จ่ายเกินจนต้องใช้เงินออม อยู่คนละปีกับรายการอื่น
+  const past = (
+    day: number,
+    type: "income" | "expense" | "transfer",
+    baht: number,
+    category: string,
+    note: string | null = null,
+  ) => ({
+    type,
+    amountSatang: baht * 100,
+    occurredAt: new Date(`2021-03-${String(day).padStart(2, "0")}T05:00:00Z`),
+    category,
+    note,
+    dedupeKey: note ? `manual:${day}` : `past:${day}`,
+  });
+  await web.db
+    .insert(transactions)
+    .values([
+      past(1, "income", 20000, "เงินเดือนและรายได้", "เงินเดือนมีนาคม"),
+      past(2, "transfer", 8000, "เงินออม"),
+      past(20, "expense", 15000, "ช้อปปิ้ง"),
+      past(25, "transfer", 1234, "ถอนเงินออม"),
+      past(26, "expense", 1234, "อาหาร"),
+    ]);
 });
 afterAll(() => web?.stop());
 
@@ -142,11 +168,80 @@ describe("ล็อกอิน", () => {
   });
 });
 
+describe("ภาพรวม", () => {
+  const today = dayKey(new Date());
+  it.each([
+    ["วัน", today, `/?period=${today}`],
+    ["เดือน", today.slice(0, 7), `/?period=${today.slice(0, 7)}`],
+    ["ปี", today.slice(0, 4), `/?period=${today.slice(0, 4)}`],
+    ["ลิงก์เดือนแบบเดิม", today.slice(0, 7), `/?month=${today.slice(0, 7)}`],
+    ["ค่าเริ่มต้นเป็นเดือนนี้", today.slice(0, 7), "/"],
+  ])("%s", async (_, key, path) => {
+    const { status, html } = await page(path);
+    expect(status).toBe(200);
+    expect(html).toContain(`<h1>${formatPeriod(key)}</h1>`);
+    // สามรายการ รายการละ 65 บาท
+    expect(html).toContain("195.00");
+    expect(html).toContain(MARKER);
+  });
+  it("จ่ายเกินแล้วบอกว่าดึงจากเงินออมเท่าไร ยอดสองก้อนไม่นับซ้ำ", async () => {
+    const card = (html: string, label: string) =>
+      new RegExp(
+        `<dt>(?:<a[^>]*>)?${label}(?:</a>)?</dt><dd>([^<]*)</dd>`,
+      ).exec(html)?.[1];
+    // 20 มี.ค. ขาด 3,000 จึงดึงมา แล้ววันที่ 25-26 ถอนเองมาใช้อีก 1,234
+    const month = (await page("/?period=2021-03")).html;
+    expect(card(month, "คงเหลือ")).toBe("0.00");
+    expect(card(month, "เงินออม")).toBe("3,766.00");
+    expect(month).toContain("ดึงจากเงินออม 3,000.00 บาท");
+    const before = (await page("/?period=2021-03-19")).html;
+    expect(card(before, "คงเหลือ")).toBe("12,000.00");
+    expect(card(before, "เงินออม")).toBe("8,000.00");
+    expect(before).not.toContain("ดึงจากเงินออม");
+    // เดือนถัดไปที่ไม่มีรายการยังเห็นยอดที่ยกมา
+    expect(card((await page("/?period=2021-04")).html, "เงินออม")).toBe(
+      "3,766.00",
+    );
+  });
+  it("รายการที่พิมพ์เองแสดงโน้ตเป็นชื่อ และแยกการถอนออกจากการออม", async () => {
+    const { html } = await page("/transactions?period=2021-03");
+    expect(html).toContain("<strong>เงินเดือนมีนาคม</strong>");
+    expect(html).not.toContain("ไม่ทราบผู้โอน");
+    // หลัง </main> คือข้อมูลของ React ซึ่งมีตัวเลือกในตัวกรองอยู่ด้วย
+    const list = html.slice(
+      html.indexOf('class="ledger"'),
+      html.indexOf("</main>"),
+    );
+    expect(list).toContain("ช้อปปิ้ง");
+    expect(list).toContain("ถอนเงินออม");
+    expect(list).not.toContain("โอนระหว่างบัญชีตัวเอง");
+  });
+  it("ช่วงที่ไม่มีรายการบอกวิธีเริ่ม ไม่ใช่หน้าว่าง", async () => {
+    const { html } = await page("/?period=2020-01");
+    expect(html).not.toContain(MARKER);
+    expect(html).toContain("ส่งรูปสลิปในห้อง Discord");
+  });
+  it("หน้ารายการกรองตามวันและปีได้", async () => {
+    expect((await page(`/transactions?period=${today}`)).html).toContain(
+      MARKER,
+    );
+    expect((await page("/transactions?period=2020")).html).not.toContain(
+      MARKER,
+    );
+  });
+});
+
 describe("ค่าแปลกและความผิดพลาด", () => {
   it.each([
     "/?month=2026-13",
     "/?month=a&month=b",
     "/?month=%00",
+    "/?period=2026-02-30",
+    "/?period=2026&period=2025",
+    "/?period=2000",
+    "/?period=2099-12-31",
+    "/transactions?period=2099-12-31",
+    "/transactions?period=2026-1",
     "/transactions?q=%00",
     "/transactions?q=%25_%5C",
     `/transactions?q=${encodeURIComponent("😀".repeat(300))}`,

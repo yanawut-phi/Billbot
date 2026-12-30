@@ -9,7 +9,8 @@ import {
 } from "../db/schema";
 import { parseBaht } from "../money";
 import { cleanText } from "../text";
-import { NOTE_MAX } from "../transactions";
+import { isManual, NOTE_MAX } from "../transactions";
+import { SAVINGS } from "../categories";
 import { classify } from "./names";
 import type { SlipData, SlipImage, SlipReader } from "./read";
 
@@ -159,6 +160,7 @@ export async function ingestSlip(
   const reference = cleanText(slip.reference, 100);
   const senderName = cleanText(slip.sender.name, 200);
   const receiverName = cleanText(slip.receiver.name, 200);
+  const type = classify(senderName, receiverName, input.ownerNames);
   const key = dedupeKey(
     reference,
     amountSatang,
@@ -202,7 +204,10 @@ export async function ingestSlip(
     const twin =
       candidates.find((tx) => sameReference(tx.reference, reference)) ??
       candidates.find(
-        (tx) => timePrinted && oneLacksReference(tx.reference, reference),
+        (tx) =>
+          timePrinted &&
+          !isManual(tx) &&
+          oneLacksReference(tx.reference, reference),
       );
     if (twin) return duplicate(twin);
 
@@ -210,7 +215,7 @@ export async function ingestSlip(
       .insert(transactions)
       .values({
         id: transactionId(attachmentId),
-        type: classify(senderName, receiverName, input.ownerNames),
+        type,
         amountSatang,
         occurredAt,
         senderName,
@@ -218,7 +223,7 @@ export async function ingestSlip(
         receiverName,
         receiverBank: cleanText(slip.receiver.bank, 100),
         reference,
-        category: slip.category,
+        category: type === "transfer" ? SAVINGS : slip.category,
         note: cleanText(input.note, NOTE_MAX) ?? cleanText(slip.memo, NOTE_MAX),
         messageUrl: input.messageUrl,
         dedupeKey: key,

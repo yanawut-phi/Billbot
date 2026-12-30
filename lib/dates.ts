@@ -67,7 +67,8 @@ export function formatDateInput(date: Date): string {
   return `${pad(d.getUTCDate())}/${pad(d.getUTCMonth() + 1)}/${d.getUTCFullYear() + 543} ${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}`;
 }
 
-const thai = (o: Intl.DateTimeFormatOptions) =>
+/** รูปแบบวันที่ไทย (พ.ศ.) ตามเวลาไทย ไม่ว่าเครื่องจะตั้งโซนเวลาไว้อย่างไร */
+export const thai = (o: Intl.DateTimeFormatOptions) =>
   new Intl.DateTimeFormat("th-TH", { timeZone: TZ, ...o });
 export const formatDateTime = (d: Date) =>
   thai({
@@ -88,23 +89,3 @@ export const dayKey = (date: Date) =>
 
 /** "2026-12" ตามเวลาไทย */
 export const monthKey = (date: Date) => dayKey(date).slice(0, 7);
-
-export function isMonthKey(v: string | undefined): v is string {
-  return !!v && /^20\d{2}-(0[1-9]|1[0-2])$/.test(v);
-}
-
-export function shiftMonth(key: string, by: number): string {
-  const [y, m] = key.split("-").map(Number) as [number, number];
-  return new Date(Date.UTC(y, m - 1 + by, 1)).toISOString().slice(0, 7);
-}
-
-export function monthRange(key: string): { from: Date; to: Date } {
-  const start = (k: string) => new Date(`${k}-01T00:00:00+07:00`);
-  return { from: start(key), to: start(shiftMonth(key, 1)) };
-}
-
-export function formatMonth(key: string): string {
-  return thai({ month: "long", year: "numeric" }).format(
-    new Date(`${key}-15T12:00:00+07:00`),
-  );
-}

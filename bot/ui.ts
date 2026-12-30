@@ -12,14 +12,19 @@ import {
 } from "discord.js";
 import {
   CATEGORIES,
+  isOwnMoney,
+  isSavings,
+  kindLabel,
+  SAVINGS,
   TX_TYPES,
   TYPE_LABEL,
+  WITHDRAWAL,
   type TxType,
 } from "../lib/categories";
 import { formatDateInput, formatDateTime } from "../lib/dates";
 import type { Transaction } from "../lib/db/schema";
 import { formatBaht } from "../lib/money";
-import { NOTE_MAX } from "../lib/transactions";
+import { isManual, NOTE_MAX } from "../lib/transactions";
 import { customId } from "./custom-id";
 
 const COLOR: Record<TxType, number> = {
@@ -48,19 +53,44 @@ const button = (id: string, label: string, style: ButtonStyle) =>
 const row = (...buttons: ButtonBuilder[]) =>
   new ActionRowBuilder<ButtonBuilder>().addComponents(buttons);
 
+/** ชื่อบนสลิปเป็นเจ้าของทั้งสองฝั่ง บอทจึงไม่รู้ว่าเงินเข้าหรือออกจากบัญชีออม ให้เจ้าของสลับเองได้ */
+function savingsButtons(tx: Transaction): ButtonBuilder[] {
+  if (tx.type !== "transfer") return [];
+  const all = {
+    [SAVINGS]: button(customId.deposit(tx.id), SAVINGS, ButtonStyle.Primary),
+    [WITHDRAWAL]: button(
+      customId.withdraw(tx.id),
+      WITHDRAWAL,
+      ButtonStyle.Primary,
+    ),
+  };
+  if (isOwnMoney(tx) && !(tx.category in all)) return [];
+  return Object.entries(all)
+    .filter(([category]) => category !== tx.category)
+    .map(([, b]) => b);
+}
+
 export function txMessage(tx: Transaction, heading?: string) {
   const embed = new EmbedBuilder()
     .setColor(COLOR[tx.type])
     .setTitle(
-      `${TYPE_LABEL[tx.type]} ${SIGN[tx.type]}${formatBaht(tx.amountSatang)} บาท`,
+      `${kindLabel(tx)} ${SIGN[tx.type]}${formatBaht(tx.amountSatang)} บาท`,
     )
     .addFields(
-      { name: "จาก", value: party(tx.senderName, tx.senderBank), inline: true },
-      {
-        name: "ไปยัง",
-        value: party(tx.receiverName, tx.receiverBank),
-        inline: true,
-      },
+      ...(isManual(tx)
+        ? []
+        : [
+            {
+              name: "จาก",
+              value: party(tx.senderName, tx.senderBank),
+              inline: true,
+            },
+            {
+              name: "ไปยัง",
+              value: party(tx.receiverName, tx.receiverBank),
+              inline: true,
+            },
+          ]),
       { name: "วันเวลา", value: formatDateTime(tx.occurredAt) },
       { name: "หมวดหมู่", value: tx.category, inline: true },
     );
@@ -75,6 +105,7 @@ export function txMessage(tx: Transaction, heading?: string) {
 
   const components = [
     row(
+      ...savingsButtons(tx),
       button(customId.edit(tx.id), "แก้ไข", ButtonStyle.Secondary),
       button(customId.delete(tx.id), "ลบ", ButtonStyle.Secondary),
     ),
@@ -103,7 +134,9 @@ export function txMessage(tx: Transaction, heading?: string) {
   const ask =
     tx.type === "pending"
       ? "บันทึกแล้ว แต่ไม่แน่ใจว่าเป็นรายรับหรือรายจ่าย เลือกให้หน่อย"
-      : "";
+      : isSavings(tx)
+        ? `โอนเข้าบัญชีตัวเอง นับเป็นเงินออม ถ้าเป็นการถอนกลับมาใช้ กด "${WITHDRAWAL}"`
+        : "";
   return {
     content: [heading, ask].filter(Boolean).join("\n"),
     embeds: [embed],

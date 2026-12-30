@@ -1,6 +1,6 @@
 import { GoogleGenAI } from "@google/genai";
 import { z } from "zod";
-import { CATEGORIES } from "../categories";
+import { SLIP_CATEGORIES } from "../categories";
 
 const Party = z.object({
   name: z.string().nullable(),
@@ -19,11 +19,11 @@ const SlipSchema = z.object({
   receiver: Party,
   reference: z.string().nullable(),
   memo: z.string().nullable(),
-  category: z.enum(CATEGORIES),
+  category: z.enum(SLIP_CATEGORIES),
 });
 /** ใช้ตอนรับคำตอบ หมวดหมู่ผิดอย่างเดียวไม่ควรทำให้เสียทั้งสลิป แก้ทีหลังใน Discord ได้ */
 const ReplySchema = SlipSchema.extend({
-  category: z.enum(CATEGORIES).catch("อื่นๆ"),
+  category: z.enum(SLIP_CATEGORIES).catch("อื่นๆ"),
 });
 export type SlipData = z.infer<typeof SlipSchema>;
 export type SlipImage = {

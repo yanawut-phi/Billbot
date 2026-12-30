@@ -1,11 +1,11 @@
-import { and, desc, eq, gte, ilike, lt, or, sql } from "drizzle-orm";
+import { and, desc, eq, gte, ilike, lt, or } from "drizzle-orm";
 import type { TxType } from "./categories";
-import { monthRange } from "./dates";
 import type { Db } from "./db/client";
 import { transactions, type Transaction } from "./db/schema";
+import { periodRange } from "./periods";
 import { composeThai } from "./text";
 
-/** ความยาวโน้ตสูงสุด ใช้ทั้งใน /slip หน้าต่างแก้ไข และตอนบันทึก */
+/** ความยาวโน้ตสูงสุด ใช้ทั้งในคำสั่ง หน้าต่างแก้ไข และตอนบันทึก */
 export const NOTE_MAX = 200;
 
 const isUuid = (id: string) => /^[0-9a-f-]{36}$/i.test(id);
@@ -18,6 +18,34 @@ export async function getTransaction(
   return (
     await db.select().from(transactions).where(eq(transactions.id, id))
   )[0];
+}
+
+const MANUAL = "manual:";
+/** พิมพ์เองด้วย /income ไม่ได้มาจากสลิป จึงไม่มีผู้โอนและผู้รับ */
+export const isManual = (tx: Pick<Transaction, "dedupeKey">) =>
+  tx.dedupeKey.startsWith(MANUAL);
+
+/** commandId เดิมคืนรายการเดิม ไม่บันทึกซ้ำ */
+export async function saveManual(
+  db: Db,
+  commandId: string,
+  values: Pick<
+    Transaction,
+    "type" | "category" | "amountSatang" | "occurredAt" | "note"
+  >,
+): Promise<Transaction> {
+  const dedupeKey = `${MANUAL}${commandId}`;
+  const [tx] = await db
+    .insert(transactions)
+    .values({ ...values, dedupeKey })
+    .onConflictDoNothing({ target: transactions.dedupeKey })
+    .returning();
+  if (tx) return tx;
+  const [existing] = await db
+    .select()
+    .from(transactions)
+    .where(eq(transactions.dedupeKey, dedupeKey));
+  return existing!;
 }
 
 export type TransactionPatch = Partial<
@@ -55,7 +83,8 @@ export async function deleteTransaction(db: Db, id: string): Promise<boolean> {
 }
 
 export type Filter = {
-  month?: string;
+  /** ดูรูปแบบใน periods.ts */
+  period?: string;
   type?: TxType;
   category?: string;
   q?: string;
@@ -68,8 +97,8 @@ export async function listTransactions(
   limit = LIST_LIMIT,
 ): Promise<Transaction[]> {
   const where = [];
-  if (f.month) {
-    const { from, to } = monthRange(f.month);
+  if (f.period) {
+    const { from, to } = periodRange(f.period);
     where.push(
       gte(transactions.occurredAt, from),
       lt(transactions.occurredAt, to),
@@ -96,46 +125,4 @@ export async function listTransactions(
     .where(and(...where))
     .orderBy(desc(transactions.occurredAt), desc(transactions.createdAt))
     .limit(limit);
-}
-
-export type MonthSummary = {
-  income: number;
-  expense: number;
-  pendingCount: number;
-  byCategory: { category: string; total: number }[];
-};
-
-export async function monthSummary(
-  db: Db,
-  month: string,
-): Promise<MonthSummary> {
-  const { from, to } = monthRange(month);
-  const rows = await db
-    .select({
-      type: transactions.type,
-      category: transactions.category,
-      total: sql<string>`sum(${transactions.amountSatang})`,
-      count: sql<string>`count(*)`,
-    })
-    .from(transactions)
-    .where(
-      and(gte(transactions.occurredAt, from), lt(transactions.occurredAt, to)),
-    )
-    .groupBy(transactions.type, transactions.category);
-
-  const sum = (type: TxType) =>
-    rows
-      .filter((r) => r.type === type)
-      .reduce((n, r) => n + Number(r.total), 0);
-  return {
-    income: sum("income"),
-    expense: sum("expense"),
-    pendingCount: rows
-      .filter((r) => r.type === "pending")
-      .reduce((n, r) => n + Number(r.count), 0),
-    byCategory: rows
-      .filter((r) => r.type === "expense")
-      .map((r) => ({ category: r.category, total: Number(r.total) }))
-      .sort((a, b) => b.total - a.total),
-  };
 }

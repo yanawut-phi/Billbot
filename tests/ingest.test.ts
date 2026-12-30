@@ -5,11 +5,12 @@ import {
   SlipUnreadableError,
   type IngestInput,
 } from "../lib/slips/ingest";
+import { loadOverview } from "../lib/overview";
 import type { SlipData } from "../lib/slips/read";
 import {
   deleteTransaction,
   listTransactions,
-  monthSummary,
+  saveManual,
   updateTransaction,
 } from "../lib/transactions";
 import { clearDb, slip, testDb } from "./helpers";
@@ -50,6 +51,12 @@ describe("บันทึกสลิป", () => {
         note: "มื้อเที่ยง",
         occurredAt: new Date("2026-12-30T07:05:00Z"),
       },
+    });
+  });
+  it("โอนเข้าบัญชีตัวเองเป็นเงินออม ไม่ว่า AI จะเดาหมวดอะไร", async () => {
+    const own = { name: "นาย สมชาย จ***", bank: "ออมสิน" };
+    expect(await add("a1", { receiver: own })).toMatchObject({
+      tx: { type: "transfer", category: "เงินออม" },
     });
   });
   it("สลิปเดิมส่งคนละรูปไม่บันทึกซ้ำ", async () => {
@@ -117,6 +124,21 @@ describe("บันทึกสลิป", () => {
     };
     await add("a1", stored);
     expect((await add("a2", { reference: null, ...over })).kind).toBe("saved");
+  });
+  it("ยอดและเวลาตรงกับรายการที่พิมพ์เอง ไม่ใช่สลิปซ้ำ จึงยังบันทึก", async () => {
+    const first = await add("a1");
+    if (first.kind !== "saved") throw new Error(first.kind);
+    const { amountSatang, occurredAt, id } = first.tx;
+    await deleteTransaction(db, id);
+    await saveManual(db, "1", {
+      type: "income",
+      category: "เงินเดือนและรายได้",
+      amountSatang,
+      occurredAt,
+      note: null,
+    });
+    expect((await add("a2")).kind).toBe("saved");
+    expect(await listTransactions(db, {})).toHaveLength(2);
   });
   it("รูปที่อ่านแล้วไม่เรียก AI อีก แม้ลบรายการไปแล้ว", async () => {
     const read = vi.fn(async () => slip());
@@ -204,19 +226,19 @@ describe("สรุปและค้นหา", () => {
     );
   });
   it("ไม่นับรายการรอระบุและโอนให้ตัวเอง", async () => {
-    expect(await monthSummary(db, "2026-12")).toEqual({
+    expect(await loadOverview(db, "2026-12")).toMatchObject({
       income: 100000,
       expense: 15025,
       pendingCount: 1,
       byCategory: [
-        { category: "อาหาร", total: 10000 },
-        { category: "เดินทาง", total: 5025 },
+        { category: "อาหาร", total: 10000, count: 1 },
+        { category: "เดินทาง", total: 5025, count: 1 },
       ],
     });
-    expect((await monthSummary(db, "2027-01")).expense).toBe(900);
+    expect((await loadOverview(db, "2027-01")).expense).toBe(900);
   });
   it("กรองและค้นหา โดย % เป็นตัวอักษรธรรมดา", async () => {
-    expect(await listTransactions(db, { month: "2026-12" })).toHaveLength(5);
+    expect(await listTransactions(db, { period: "2026-12" })).toHaveLength(5);
     expect(await listTransactions(db, { type: "income" })).toHaveLength(1);
     expect(await listTransactions(db, { category: "เดินทาง" })).toHaveLength(1);
     expect(await listTransactions(db, { q: "50%" })).toHaveLength(1);
@@ -225,7 +247,7 @@ describe("สรุปและค้นหา", () => {
   it("แก้ไขแล้วยอดเปลี่ยนตาม และ id มั่วไม่ทำให้พัง", async () => {
     const [p] = await listTransactions(db, { type: "pending" });
     await updateTransaction(db, p!.id, { type: "expense" });
-    expect(await monthSummary(db, "2026-12")).toMatchObject({
+    expect(await loadOverview(db, "2026-12")).toMatchObject({
       expense: 15725,
       pendingCount: 0,
     });
