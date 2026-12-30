@@ -553,15 +553,19 @@ describe("ปุ่มและหน้าต่างแก้ไข", () => {
   });
 });
 
-describe("/income", () => {
-  const income = (options: Record<string, string>, over = {}) =>
+const typed =
+  (commandName: string) =>
+  (options: Record<string, string>, over = {}) =>
     interaction("slip", {
-      commandName: "income",
+      commandName,
       id: "700",
       options: { getString: (name: string) => options[name] ?? null },
       ...over,
     });
-  const all = () => listTransactions(db, {});
+const all = () => listTransactions(db, {});
+
+describe("/income", () => {
+  const income = typed("income");
 
   it("บันทึกรายรับโดยไม่ต้องมีสลิป ใช้เวลาที่ส่งคำสั่ง", async () => {
     const { onInteraction, read } = setup();
@@ -582,15 +586,6 @@ describe("/income", () => {
       `delete:${tx!.id}`,
     ]);
     expect(read).not.toHaveBeenCalled();
-  });
-  it.each([
-    ["25/12/2569", "2026-12-24T17:00:00Z"],
-    ["25/12/69", "2026-12-24T17:00:00Z"],
-    ["๒๕/๑๒/๒๕๖๙ 09:30", "2026-12-25T02:30:00Z"],
-  ])("ระบุวันที่ %s ได้", async (date, at) => {
-    const { onInteraction } = setup();
-    await onInteraction(income({ amount: "100", date }));
-    expect((await all())[0]!.occurredAt).toEqual(new Date(at));
   });
   it("เงินที่มีก่อนเริ่มใช้ระบบ ลงต้นวันของรายการแรก ไม่ใช่วันนี้", async () => {
     const { processMessage, onInteraction } = setup({
@@ -616,16 +611,91 @@ describe("/income", () => {
       new Date("2026-12-29T17:00:00Z"),
     );
   });
+  it("ชนิดของเงินที่ไม่รู้จัก บอกเหตุผลและไม่บันทึก", async () => {
+    const { onInteraction } = setup();
+    const i = income({ amount: "100", kind: "toString" });
+    await onInteraction(i);
+    expect(i.reply.mock.calls[0][0].content).toContain("ชนิด");
+    expect(await all()).toEqual([]);
+  });
+});
+
+describe("/expense", () => {
+  const expense = typed("expense");
+
+  it("บันทึกรายจ่ายที่ไม่มีสลิปพร้อมหมวดและโน้ต", async () => {
+    const { onInteraction, read } = setup();
+    const i = expense({
+      amount: "60",
+      category: "อาหาร",
+      note: " ข้าวมันไก่ ",
+    });
+    await onInteraction(i);
+    const [tx, ...rest] = await all();
+    expect(rest).toEqual([]);
+    expect(tx).toMatchObject({
+      type: "expense",
+      category: "อาหาร",
+      amountSatang: 6000,
+      occurredAt: i.createdAt,
+      note: "ข้าวมันไก่",
+      messageUrl: null,
+    });
+    const reply = i.editReply.mock.calls[0][0];
+    expect(reply.embeds[0].toJSON().title).toBe("รายจ่าย -60.00 บาท");
+    expect(buttonIds(reply)).toEqual([`edit:${tx!.id}`, `delete:${tx!.id}`]);
+    expect(read).not.toHaveBeenCalled();
+  });
+  it("ไม่เลือกหมวด ใช้อื่นๆ", async () => {
+    const { onInteraction } = setup();
+    await onInteraction(expense({ amount: "60" }));
+    expect((await all())[0]).toMatchObject({
+      type: "expense",
+      category: "อื่นๆ",
+    });
+  });
+  it.each([
+    "เงินออม",
+    "ถอนเงินออม",
+    "ยอดยกมา",
+    "เงินเดือนและรายได้",
+    "toString",
+  ])("หมวด %s ไม่ใช่รายจ่าย บอกเหตุผลและไม่บันทึก", async (category) => {
+    const { onInteraction } = setup();
+    const i = expense({ amount: "60", category });
+    await onInteraction(i);
+    expect(i.reply.mock.calls[0][0].content).toContain("หมวดหมู่");
+    expect(await all()).toEqual([]);
+  });
+  it("จ่ายเท่ากันสองครั้งในเวลาเดียวกัน บันทึกทั้งสองรายการ", async () => {
+    const { onInteraction } = setup();
+    await onInteraction(expense({ amount: "20" }));
+    await onInteraction(expense({ amount: "20" }, { id: "701" }));
+    expect(await all()).toHaveLength(2);
+  });
+});
+
+describe.each(["income", "expense"])("พิมพ์เองด้วย /%s", (name) => {
+  const command = typed(name);
+
+  it.each([
+    ["25/12/2569", "2026-12-24T17:00:00Z"],
+    ["25/12/69", "2026-12-24T17:00:00Z"],
+    ["๒๕/๑๒/๒๕๖๙ 09:30", "2026-12-25T02:30:00Z"],
+  ])("ระบุวันที่ %s ได้", async (date, at) => {
+    const { onInteraction } = setup();
+    await onInteraction(command({ amount: "100", date }));
+    expect((await all())[0]!.occurredAt).toEqual(new Date(at));
+  });
   it.each([
     [{ amount: "ฟรี" }, "จำนวนเงิน"],
     [{ amount: "-500" }, "จำนวนเงิน"],
     [{ amount: "0" }, "จำนวนเงิน"],
     [{ amount: "100", date: "31/02/2569" }, "วันที่"],
     [{ amount: "100", date: "01/01/2599" }, "วันที่"],
-    [{ amount: "100", kind: "toString" }, "ชนิด"],
   ])("กรอก %o ผิด บอกเหตุผลและไม่บันทึก", async (options, reason) => {
     const { onInteraction } = setup();
-    const i = income(options);
+    const i = command(options);
     await onInteraction(i);
     expect(i.reply.mock.calls[0][0]).toMatchObject({
       content: expect.stringContaining(reason),
@@ -635,8 +705,8 @@ describe("/income", () => {
   });
   it("คนอื่นหรือห้องอื่นใช้ไม่ได้", async () => {
     const { onInteraction } = setup();
-    await onInteraction(income({ amount: "100" }, { user: { id: "999" } }));
-    const elsewhere = income({ amount: "100" }, { channelId: "333" });
+    await onInteraction(command({ amount: "100" }, { user: { id: "999" } }));
+    const elsewhere = command({ amount: "100" }, { channelId: "333" });
     await onInteraction(elsewhere);
     expect(elsewhere.reply.mock.calls[0][0].content).toContain(ROOM);
     expect(await all()).toEqual([]);
@@ -644,15 +714,15 @@ describe("/income", () => {
   it("คำสั่งเดิมมาซ้ำ บันทึกครั้งเดียว", async () => {
     const { onInteraction } = setup();
     await Promise.all([
-      onInteraction(income({ amount: "100" })),
-      onInteraction(income({ amount: "100" })),
+      onInteraction(command({ amount: "100" })),
+      onInteraction(command({ amount: "100" })),
     ]);
     expect(await all()).toHaveLength(1);
   });
   it("บันทึกแล้วแต่ตอบไม่ได้ ไม่บอกว่าไม่สำเร็จ เพราะจะทำให้พิมพ์ซ้ำ", async () => {
     const { onInteraction, channel } = setup();
     const failing = () =>
-      income(
+      command(
         { amount: "100" },
         { editReply: vi.fn(async () => Promise.reject(discordError(404))) },
       );
@@ -678,7 +748,7 @@ describe("/income", () => {
           : Reflect.get(target, key),
     });
     const { onInteraction } = setup({ db: broken });
-    const i = income({ amount: "100" });
+    const i = command({ amount: "100" });
     await onInteraction(i);
     expect(i.followUp.mock.calls[0][0].content).toContain("ไม่สำเร็จ");
   });

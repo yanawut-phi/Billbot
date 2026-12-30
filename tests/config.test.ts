@@ -1,0 +1,45 @@
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { loadConfig } from "../bot/config";
+
+const ID = "100000000000000001";
+let lines: string[];
+beforeEach(() => {
+  lines = [];
+  vi.spyOn(console, "error").mockImplementation(
+    (...args) => void lines.push(args.join(" ")),
+  );
+  vi.spyOn(process, "exit").mockImplementation(() => {
+    throw new Error("exit");
+  });
+  for (const [name, value] of Object.entries({
+    DATABASE_URL: "postgresql://user:pass@localhost/db",
+    DISCORD_TOKEN: "token",
+    DISCORD_OWNER_ID: ID,
+    DISCORD_GUILD_ID: ID,
+    DISCORD_CHANNEL_ID: ID,
+    GEMINI_API_KEY: "key",
+    OWNER_NAMES: "สมชาย จริงใจ",
+  }))
+    vi.stubEnv(name, value);
+});
+afterEach(() => {
+  vi.unstubAllEnvs();
+  vi.restoreAllMocks();
+});
+
+it.each([undefined, "", "  "])(
+  "ห้องสรุปเป็นค่าที่ไม่ใส่ก็ได้ (%j)",
+  (value) => {
+    vi.stubEnv("DISCORD_SUMMARY_CHANNEL_ID", value);
+    expect(loadConfig().summaryChannelId).toBeUndefined();
+  },
+);
+it("ใส่ห้องสรุปแล้วใช้ค่านั้น", () => {
+  vi.stubEnv("DISCORD_SUMMARY_CHANNEL_ID", "100000000000000009");
+  expect(loadConfig().summaryChannelId).toBe("100000000000000009");
+});
+it("ใส่ชื่อห้องแทน ID บอกว่าช่องไหนผิด", () => {
+  vi.stubEnv("DISCORD_SUMMARY_CHANNEL_ID", "#summary");
+  expect(() => loadConfig()).toThrow("exit");
+  expect(lines.join("\n")).toContain("DISCORD_SUMMARY_CHANNEL_ID");
+});

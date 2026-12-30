@@ -23,7 +23,7 @@ type Row = [
   day: number,
   type: TxType,
   baht: number,
-  /** null = พิมพ์เองด้วย /income */
+  /** null = พิมพ์เองด้วย /income หรือ /expense */
   other: string | null,
   category: string,
   note?: string,
@@ -53,6 +53,7 @@ const special: Record<number, Row[]> = {
     [4, "expense", 1590, "ร้านหนังสือริมทาง", "การศึกษา", "หนังสือเรียน"],
     [5, "pending", 450, "น.ส. มาลี ก***", "โอนให้คนอื่น"],
     [5, "income", 1200, "นาย ปิติ ส***", "อื่นๆ", "คืนเงินค่าตั๋ว"],
+    [6, "expense", 60, null, "อาหาร", "ข้าวมันไก่ เงินสด"],
     [15, "income", 3500, null, "เงินเดือนและรายได้", "สอนพิเศษ"],
     [20, "transfer", 2000, me, "ถอนเงินออม", "จ่ายค่าเทอมน้อง"],
   ],

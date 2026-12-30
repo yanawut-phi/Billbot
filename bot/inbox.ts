@@ -1,6 +1,7 @@
 import { inArray } from "drizzle-orm";
 import type { Db } from "../lib/db/client";
 import { botState } from "../lib/db/schema";
+import { setState } from "./state";
 
 const CURSOR = "last_message_id";
 const INSTANCE = "active_instance";
@@ -76,12 +77,7 @@ export class Inbox<T extends { id: string }> {
     }
   }
 
-  private async set(key: string, value: string): Promise<void> {
-    await this.o.db
-      .insert(botState)
-      .values({ key, value })
-      .onConflictDoUpdate({ target: botState.key, set: { value } });
-  }
+  private set = (key: string, value: string) => setState(this.o.db, key, value);
 }
 
 /** เรียกงานซ้ำเมื่อพลาด โดยรอนานขึ้นเรื่อยๆ จาก 30 วินาทีถึง 30 นาที */

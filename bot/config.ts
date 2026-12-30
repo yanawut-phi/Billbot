@@ -46,6 +46,10 @@ export function loadConfig() {
     ownerId: discordId("DISCORD_OWNER_ID"),
     guildId: discordId("DISCORD_GUILD_ID"),
     channelId: discordId("DISCORD_CHANNEL_ID"),
+    /** ไม่ใส่ก็ได้ บอทจะไม่ส่งสรุป */
+    summaryChannelId: process.env.DISCORD_SUMMARY_CHANNEL_ID?.trim()
+      ? discordId("DISCORD_SUMMARY_CHANNEL_ID")
+      : undefined,
     geminiKey: required("GEMINI_API_KEY"),
     model: process.env.SLIP_MODEL?.trim(),
     ownerNames: ownerNames(),

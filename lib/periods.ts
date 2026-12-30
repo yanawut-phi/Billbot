@@ -57,6 +57,32 @@ export function switchUnit(
   );
 }
 
+const CATCH_UP_DAYS = 7;
+
+/**
+ * ช่วงที่จบไปแล้วหลังจาก last ตามลำดับที่จบ คือวัน แล้วตามด้วยเดือนและปีที่จบพร้อมวันนั้น
+ * ถ้ายังไม่เคยมี last เอาเฉพาะที่เพิ่งจบเมื่อวาน ถ้าหยุดไปนานเอารายวันแค่ไม่กี่วันล่าสุด
+ */
+export function finishedSince(last: string | null, today: string): string[] {
+  const known = last !== null && isPeriodKey(last) ? last : null;
+  const finished: string[] = [];
+  let day = known ? switchUnit(known, "day", today) : shiftPeriod(today, -1);
+  while (day < today) {
+    const next = shiftPeriod(day, 1);
+    finished.push(
+      day,
+      ...(["month", "year"] as const)
+        .map((unit) => day.slice(0, KEY_LENGTH[unit]))
+        .filter((key) => !next.startsWith(key)),
+    );
+    day = next;
+  }
+  const oldest = shiftPeriod(today, -CATCH_UP_DAYS);
+  return finished
+    .slice(known ? finished.indexOf(known) + 1 : 0)
+    .filter((key) => unitOf(key) !== "day" || key >= oldest);
+}
+
 /** ช่องของกราฟ: ปีแบ่งเป็นเดือน เดือนแบ่งเป็นวัน ส่วนวันเดียวใช้ทั้งเดือนเป็นบริบท */
 export function bucketsOf(key: string): string[] {
   const parent = key.slice(0, KEY_LENGTH.month);

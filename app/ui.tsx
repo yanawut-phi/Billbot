@@ -43,7 +43,7 @@ export function Header({ current }: { current: "overview" | "list" }) {
 
 /** ฝ่ายที่น่าสนใจ: จ่ายให้ใคร หรือได้รับจากใคร รายการที่พิมพ์เองไม่มีคู่โอน จึงใช้โน้ตแทน */
 function titleOf(tx: Transaction): string {
-  if (isManual(tx)) return tx.note ?? "บันทึกเองด้วย /income";
+  if (isManual(tx)) return tx.note ?? "บันทึกเอง";
   if (tx.type === "income") return tx.senderName ?? "ไม่ทราบผู้โอน";
   if (tx.type === "pending")
     return `${tx.senderName ?? "ไม่ทราบผู้โอน"} ไปยัง ${tx.receiverName ?? "ไม่ทราบผู้รับ"}`;

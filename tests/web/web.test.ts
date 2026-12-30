@@ -63,15 +63,18 @@ beforeAll(async () => {
     note,
     dedupeKey: note ? `manual:${day}` : `past:${day}`,
   });
-  await web.db
-    .insert(transactions)
-    .values([
-      past(1, "income", 20000, "เงินเดือนและรายได้", "เงินเดือนมีนาคม"),
-      past(2, "transfer", 8000, "เงินออม"),
-      past(20, "expense", 15000, "ช้อปปิ้ง"),
-      past(25, "transfer", 1234, "ถอนเงินออม"),
-      past(26, "expense", 1234, "อาหาร"),
-    ]);
+  await web.db.insert(transactions).values([
+    past(1, "income", 20000, "เงินเดือนและรายได้", "เงินเดือนมีนาคม"),
+    past(2, "transfer", 8000, "เงินออม"),
+    past(20, "expense", 15000, "ช้อปปิ้ง"),
+    past(25, "transfer", 1234, "ถอนเงินออม"),
+    past(26, "expense", 1234, "อาหาร"),
+    {
+      ...past(1, "expense", 40, "อาหาร"),
+      occurredAt: new Date("2022-06-01T05:00:00Z"),
+      dedupeKey: "manual:cash",
+    },
+  ]);
 });
 afterAll(() => web?.stop());
 
@@ -215,6 +218,12 @@ describe("ภาพรวม", () => {
     expect(list).toContain("ช้อปปิ้ง");
     expect(list).toContain("ถอนเงินออม");
     expect(list).not.toContain("โอนระหว่างบัญชีตัวเอง");
+  });
+  it("รายจ่ายที่พิมพ์เองโดยไม่ใส่โน้ต ไม่บอกว่าไม่ทราบผู้รับ", async () => {
+    const { html } = await page("/transactions?period=2022-06");
+    expect(html).toContain("<strong>บันทึกเอง</strong>");
+    expect(html).toContain("40.00");
+    expect(html).not.toContain("ไม่ทราบผู้รับ");
   });
   it("ช่วงที่ไม่มีรายการบอกวิธีเริ่ม ไม่ใช่หน้าว่าง", async () => {
     const { html } = await page("/?period=2020-01");

@@ -18,6 +18,7 @@ import { clearDb, slip, testDb } from "./helpers";
 const OWNER = "100000000000000001";
 const GUILD = "100000000000000002";
 const ROOM = "100000000000000003";
+const SUMMARY = "100000000000000004";
 const EVERYONE = "everyone";
 const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 1, 2, 3]);
 
@@ -75,6 +76,9 @@ function open(
     guildId?: string;
     login?: () => Promise<string>;
     read?: () => Promise<SlipData>;
+    /** ตั้งห้องสรุปไว้ และสิทธิ์ที่ขาดในห้องนั้น */
+    summary?: boolean;
+    summaryDenied?: bigint;
   } = {},
 ) {
   let n = 0;
@@ -110,9 +114,23 @@ function open(
     },
     messages: { fetch: fetchMessages },
   };
+  const summary = {
+    id: SUMMARY,
+    name: "summary",
+    guildId: GUILD,
+    isTextBased: () => true,
+    isDMBased: () => false,
+    permissionsFor: (who: unknown) => ({
+      has: (flag: bigint) => who !== EVERYONE && flag !== over.summaryDenied,
+    }),
+    guild: channel.guild,
+    send: vi.fn(async (_: any) => ({})),
+  };
   const client: any = Object.assign(new EventEmitter(), {
     user: { id: "bot" },
-    channels: { fetch: vi.fn(async () => channel) },
+    channels: {
+      fetch: vi.fn(async (id: string) => (id === SUMMARY ? summary : channel)),
+    },
     login: vi.fn(over.login ?? (async () => "token")),
     destroy: vi.fn(async () => {}),
   });
@@ -126,6 +144,7 @@ function open(
       ownerId: OWNER,
       guildId: GUILD,
       channelId: ROOM,
+      summaryChannelId: over.summary ? SUMMARY : undefined,
       ownerNames: ["สมชาย จริงใจ"],
     },
     db,
@@ -141,6 +160,7 @@ function open(
     proc,
     setCommands,
     fetchMessages,
+    summary: summary.send,
     /** ต่อ Discord สำเร็จ */
     async ready() {
       await bot.start();
@@ -160,11 +180,22 @@ function open(
 const saved = async () => (await listTransactions(db, {})).length;
 
 describe("เริ่มบอท", () => {
-  it("พร้อมแล้วลงทะเบียน /slip และ /income เฉพาะเซิร์ฟเวอร์ที่ตั้งไว้", async () => {
+  it("พร้อมแล้วลงทะเบียน คำสั่งครบ เฉพาะเซิร์ฟเวอร์ที่ตั้งไว้", async () => {
     const bot = open();
     await bot.ready();
     const [commands, guild] = bot.setCommands.mock.calls[0]! as any;
-    expect(commands.map((c: any) => c.name)).toEqual(["slip", "income"]);
+    expect(commands.map((c: any) => c.name)).toEqual([
+      "slip",
+      "income",
+      "expense",
+    ]);
+    const category = commands[2]
+      .toJSON()
+      .options.find((o: any) => o.name === "category");
+    const names = category.choices.map((c: any) => c.value);
+    expect(names).toContain("อาหาร");
+    for (const other of ["เงินออม", "ยอดยกมา", "เงินเดือนและรายได้"])
+      expect(names).not.toContain(other);
     for (const command of commands)
       expect(() => command.toJSON()).not.toThrow();
     expect(guild).toBe(GUILD);
@@ -355,5 +386,105 @@ describe("หยุดบอท", () => {
     await vi.waitFor(() => expect(bot.close).toHaveBeenCalled());
     expect(lines.join("\n")).toContain("4004");
     expect(bot.proc.exitCode).toBe(1);
+  });
+});
+
+describe("ห้องสรุป", () => {
+  /** เวลาไทย เลื่อนเฉพาะนาฬิกากับตัวจับเวลารายนาที */
+  const clock = (at: string) =>
+    vi.useFakeTimers({
+      now: new Date(`${at}:00+07:00`),
+      toFake: ["Date", "setInterval", "clearInterval"],
+    });
+  const sent = (bot: ReturnType<typeof open>) =>
+    bot.summary.mock.calls.map(([body]) => body.embeds[0].toJSON());
+
+  it("ข้ามเที่ยงคืนแล้วส่งสรุปของวันที่เพิ่งจบเอง ครั้งเดียว", async () => {
+    clock("2026-12-30T23:57");
+    const bot = open({ summary: true });
+    await bot.ready();
+    await vi.waitFor(() => expect(sent(bot)).toHaveLength(1));
+    const m = message("80");
+    bot.receive(m);
+    await vi.waitFor(() => expect(m.reply).toHaveBeenCalled());
+    await vi.advanceTimersByTimeAsync(4 * 60_000);
+    await vi.waitFor(() => expect(sent(bot)).toHaveLength(2));
+    await vi.advanceTimersByTimeAsync(10 * 60_000);
+    await bot.stop(0);
+    expect(sent(bot).map((e) => e.title)).toEqual([
+      "สรุปวันที่ 29 ธันวาคม 2569",
+      "สรุปวันที่ 30 ธันวาคม 2569",
+    ]);
+  });
+  it("คอมปิดตอนเที่ยงคืน เปิดมาอ่านสลิปค้างก่อน แล้วค่อยส่งสรุปย้อนหลัง", async () => {
+    clock("2026-12-30T20:00");
+    const first = open({ summary: true });
+    await first.ready();
+    await vi.waitFor(() => expect(sent(first)).toHaveLength(1));
+    await first.stop(0);
+    room.push(message("81"));
+    vi.setSystemTime(new Date("2026-12-31T09:00:00+07:00"));
+    const second = open({
+      summary: true,
+      read: async () => slip({ amount: "77" }),
+    });
+    await second.ready();
+    await vi.waitFor(() => expect(sent(second)).toHaveLength(1));
+    await second.stop(0);
+    const [day] = sent(second);
+    expect(day.title).toBe("สรุปวันที่ 30 ธันวาคม 2569");
+    expect(day.fields.find((f: any) => f.name === "รายจ่าย").value).toContain(
+      "77.00",
+    );
+  });
+  it("ขาดสิทธิ์ในห้องสรุป บอกชื่อสิทธิ์ แต่ยังอ่านสลิปได้", async () => {
+    const bot = open({
+      summary: true,
+      summaryDenied: PermissionFlagsBits.SendMessages,
+    });
+    await bot.ready();
+    await vi.waitFor(() =>
+      expect(lines.join("\n")).toContain("ส่งสรุปไม่สำเร็จ จะลองใหม่ใน 30"),
+    );
+    expect(lines.join("\n")).toContain(
+      "ขาดสิทธิ์ในห้อง #summary: Send Messages",
+    );
+    const m = message("82");
+    bot.receive(m);
+    await vi.waitFor(() => expect(m.reply).toHaveBeenCalled());
+    await bot.stop(0);
+    expect(bot.summary).not.toHaveBeenCalled();
+    expect(bot.proc.exitCode).toBe(0);
+  });
+  it("เปิดบอทซ้อน ตัวเก่าไม่ส่งสรุปซ้ำ", async () => {
+    clock("2026-12-30T23:58");
+    const old = open({ summary: true });
+    await old.ready();
+    await vi.waitFor(() => expect(sent(old)).toHaveLength(1));
+    const fresh = open({ summary: true });
+    await fresh.ready();
+    await vi.advanceTimersByTimeAsync(4 * 60_000);
+    await vi.waitFor(() => expect(sent(fresh)).toHaveLength(1));
+    await vi.waitFor(() => expect(old.close).toHaveBeenCalled());
+    await fresh.stop(0);
+    expect(sent(old)).toHaveLength(1);
+  });
+  it("หยุดแล้วไม่ส่งสรุปอีก", async () => {
+    clock("2026-12-30T23:58");
+    const bot = open({ summary: true });
+    await bot.ready();
+    await vi.waitFor(() => expect(sent(bot)).toHaveLength(1));
+    await bot.stop(0);
+    expect(vi.getTimerCount()).toBe(0);
+    await vi.advanceTimersByTimeAsync(4 * 60_000);
+    expect(sent(bot)).toHaveLength(1);
+  });
+  it("ไม่ได้ตั้งห้องสรุป บอทยังทำงาน และบอกวิธีเปิดใช้", async () => {
+    const bot = open();
+    await bot.ready();
+    await bot.stop(0);
+    expect(lines.join("\n")).toContain("DISCORD_SUMMARY_CHANNEL_ID");
+    expect(bot.summary).not.toHaveBeenCalled();
+    expect(bot.proc.exitCode).toBe(0);
   });
 });

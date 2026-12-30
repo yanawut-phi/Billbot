@@ -21,7 +21,7 @@ export async function getTransaction(
 }
 
 const MANUAL = "manual:";
-/** พิมพ์เองด้วย /income ไม่ได้มาจากสลิป จึงไม่มีผู้โอนและผู้รับ */
+/** พิมพ์เองด้วย /income หรือ /expense ไม่ได้มาจากสลิป จึงไม่มีผู้โอนและผู้รับ */
 export const isManual = (tx: Pick<Transaction, "dedupeKey">) =>
   tx.dedupeKey.startsWith(MANUAL);
 

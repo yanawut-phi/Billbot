@@ -28,7 +28,7 @@ import {
 } from "../lib/transactions";
 import type { Config } from "./config";
 import { parseCustomId } from "./custom-id";
-import { createIncomeCommand } from "./income";
+import { createManualCommands } from "./manual";
 import type { SerialQueue } from "./queue";
 import type { Reply, SlipFlow } from "./slip-flow";
 import { confirmDelete, editModal, txMessage } from "./ui";
@@ -57,7 +57,7 @@ export function createInteractions(deps: InteractionDeps, flow: SlipFlow) {
       logError(error);
       return (await deps.slipChannel()).send(body);
     });
-  const incomeCommand = createIncomeCommand(db, deliver, logError);
+  const manualCommand = createManualCommands(db, deliver, logError);
 
   async function onCommand(
     interaction: ChatInputCommandInteraction,
@@ -70,8 +70,7 @@ export function createInteractions(deps: InteractionDeps, flow: SlipFlow) {
       return;
     }
     if (interaction.commandName === "slip") await slipCommand(interaction);
-    else if (interaction.commandName === "income")
-      await incomeCommand(interaction);
+    else await manualCommand(interaction);
   }
 
   async function slipCommand(
