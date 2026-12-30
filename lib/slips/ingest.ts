@@ -1,0 +1,214 @@
+import { createHash } from "node:crypto";
+import { and, eq } from "drizzle-orm";
+import { bangkokDate, isPlausibleDate } from "../dates";
+import type { Db } from "../db/client";
+import {
+  processedAttachments,
+  transactions,
+  type Transaction,
+} from "../db/schema";
+import { parseBaht } from "../money";
+import { cleanText } from "../text";
+import { classify } from "./names";
+import type { SlipData, SlipImage, SlipReader } from "./read";
+
+export type IngestInput = {
+  attachmentId: string;
+  image: SlipImage;
+  sentAt: Date;
+  messageUrl: string | null;
+  note: string | null;
+  ownerNames: string[];
+};
+
+export type IngestResult =
+  | { kind: "saved"; tx: Transaction; dateGuessed: boolean }
+  | { kind: "duplicate"; tx: Transaction }
+  | { kind: "not_slip" }
+  /** รูปนี้เคยอ่านแล้ว มี tx ถ้ารอบนั้นบันทึกเป็นรายการและยังไม่ถูกลบ */
+  | { kind: "already_processed"; tx?: Transaction };
+
+/** อ่านรูปได้แต่ข้อมูลไม่พอให้บันทึก ข้อความนี้แสดงให้ผู้ใช้เห็นได้ */
+export class SlipUnreadableError extends Error {}
+
+function slipDate(s: SlipData, near: Date): Date | null {
+  if (s.day === null || s.month === null || s.year === null) return null;
+  const date = bangkokDate(
+    {
+      day: s.day,
+      month: s.month,
+      year: s.year,
+      hour: s.hour ?? 0,
+      minute: s.minute ?? 0,
+    },
+    near,
+  );
+  return date && isPlausibleDate(date, near) ? date : null;
+}
+
+/** id ได้จากรูปโดยตรง ถ้าบอทดับหลังบันทึกแต่ก่อนตอบ รอบถัดไปจะหารายการของรูปนั้นเจอ */
+function transactionId(attachmentId: string): string {
+  const hex = createHash("sha256").update(`slip:${attachmentId}`).digest("hex");
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-8${hex.slice(13, 16)}-8${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
+}
+
+const normalizeRef = (ref: string | null) =>
+  ref?.replace(/[^\p{L}\p{N}]/gu, "").toUpperCase() ?? "";
+
+function editDistance(a: string, b: string): number {
+  let row = Array.from({ length: b.length + 1 }, (_, j) => j);
+  for (let i = 1; i <= a.length; i++) {
+    const next = [i];
+    for (let j = 1; j <= b.length; j++) {
+      next.push(
+        Math.min(
+          row[j]! + 1,
+          next[j - 1]! + 1,
+          row[j - 1]! + (a[i - 1] === b[j - 1] ? 0 : 1),
+        ),
+      );
+    }
+    row = next;
+  }
+  return row[b.length]!;
+}
+
+/**
+ * AI อาจอ่านตัวอักษรในรหัสยาวๆ เพี้ยน เช่น l กับ I จึงยอมให้ต่างได้ 3 ตัว
+ * แต่ตัวเลขต้องตรงกันหมด เพราะรหัสบางธนาคารเป็นเลขเรียงกัน ต่างหลักเดียวคือคนละรายการ
+ */
+function sameReference(a: string | null, b: string | null): boolean {
+  const [x, y] = [normalizeRef(a), normalizeRef(b)];
+  if (x && x === y) return true;
+  const digits = (s: string) => s.replace(/\D/g, "");
+  return (
+    x.length >= 12 &&
+    y.length >= 12 &&
+    digits(x) === digits(y) &&
+    editDistance(x, y) <= 3
+  );
+}
+
+/** รหัสอย่างเดียวไม่พอ เพราะบิลบางแบบพิมพ์รหัสลูกค้าซึ่งซ้ำกันทุกเดือน */
+function dedupeKey(
+  reference: string | null,
+  amount: number,
+  occurredAt: Date,
+  sender: string | null,
+  receiver: string | null,
+): string {
+  const when = occurredAt.toISOString();
+  const ref = normalizeRef(reference);
+  return ref
+    ? `ref:${ref}:${amount}:${when}`
+    : `data:${amount}:${when}:${sender ?? ""}:${receiver ?? ""}`;
+}
+
+export async function ingestSlip(
+  db: Db,
+  read: SlipReader,
+  input: IngestInput,
+): Promise<IngestResult> {
+  const { attachmentId } = input;
+  const alreadyProcessed = async (
+    from: Pick<Db, "select">,
+  ): Promise<IngestResult> => {
+    const [tx] = await from
+      .select()
+      .from(transactions)
+      .where(eq(transactions.id, transactionId(attachmentId)));
+    return { kind: "already_processed", tx };
+  };
+  const [seen] = await db
+    .select()
+    .from(processedAttachments)
+    .where(eq(processedAttachments.attachmentId, attachmentId));
+  if (seen) return alreadyProcessed(db);
+
+  const slip = await read(input.image);
+  if (!slip.is_slip) {
+    await db
+      .insert(processedAttachments)
+      .values({ attachmentId, outcome: "not_slip" })
+      .onConflictDoNothing();
+    return { kind: "not_slip" };
+  }
+
+  // บางแอปพิมพ์เครื่องหมายหน้ายอด เช่น "-฿50.00" ซึ่งไม่ได้บอกอะไรเพิ่ม เพราะดูทิศทางจากชื่ออยู่แล้ว
+  const amountSatang =
+    slip.amount === null
+      ? null
+      : parseBaht(slip.amount.replace(/^[\s฿]*[-+−–]/, ""));
+  if (amountSatang === null)
+    throw new SlipUnreadableError("อ่านยอดเงินบนสลิปไม่ออก ลองส่งรูปที่ชัดกว่านี้");
+
+  const printedDate = slipDate(slip, input.sentAt);
+  const occurredAt = printedDate ?? input.sentAt;
+  const reference = cleanText(slip.reference, 100);
+  const senderName = cleanText(slip.sender.name, 200);
+  const receiverName = cleanText(slip.receiver.name, 200);
+  const key = dedupeKey(
+    reference,
+    amountSatang,
+    occurredAt,
+    senderName,
+    receiverName,
+  );
+
+  return db.transaction(async (t): Promise<IngestResult> => {
+    // จองรูปก่อน ถ้ามีอีกงานอ่านรูปเดียวกันอยู่ จะมีแค่งานเดียวที่ได้บันทึก
+    const claimed = await t
+      .insert(processedAttachments)
+      .values({ attachmentId, outcome: "saved" })
+      .onConflictDoNothing()
+      .returning();
+    if (claimed.length === 0) return alreadyProcessed(t);
+    const duplicate = async (tx: Transaction): Promise<IngestResult> => {
+      await t
+        .update(processedAttachments)
+        .set({ outcome: "duplicate" })
+        .where(eq(processedAttachments.attachmentId, attachmentId));
+      return { kind: "duplicate", tx };
+    };
+
+    const candidates = await t
+      .select()
+      .from(transactions)
+      .where(
+        and(
+          eq(transactions.amountSatang, amountSatang),
+          printedDate ? eq(transactions.occurredAt, printedDate) : undefined,
+        ),
+      );
+    const twin = candidates.find((tx) =>
+      sameReference(tx.reference, reference),
+    );
+    if (twin) return duplicate(twin);
+
+    const [tx] = await t
+      .insert(transactions)
+      .values({
+        id: transactionId(attachmentId),
+        type: classify(senderName, receiverName, input.ownerNames),
+        amountSatang,
+        occurredAt,
+        senderName,
+        senderBank: cleanText(slip.sender.bank, 100),
+        receiverName,
+        receiverBank: cleanText(slip.receiver.bank, 100),
+        reference,
+        category: slip.category,
+        note: cleanText(input.note, 200) ?? cleanText(slip.memo, 200),
+        messageUrl: input.messageUrl,
+        dedupeKey: key,
+      })
+      .onConflictDoNothing({ target: transactions.dedupeKey })
+      .returning();
+    if (tx) return { kind: "saved", tx, dateGuessed: printedDate === null };
+    const [existing] = await t
+      .select()
+      .from(transactions)
+      .where(eq(transactions.dedupeKey, key));
+    return duplicate(existing!);
+  });
+}

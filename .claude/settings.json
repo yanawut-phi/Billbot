@@ -1,0 +1,20 @@
+{
+  "enabledPlugins": {
+    "superpowers@superpowers-dev": true,
+    "mattpocock-skills@mattpocock": true
+  },
+  "extraKnownMarketplaces": {
+    "superpowers-dev": {
+      "source": {
+        "source": "directory",
+        "path": "C:\\Users\\tonpa\\.claude\\local-plugins\\superpowers"
+      }
+    },
+    "mattpocock": {
+      "source": {
+        "source": "directory",
+        "path": "C:\\Users\\tonpa\\.claude\\local-plugins\\mattpocock-skills"
+      }
+    }
+  }
+}

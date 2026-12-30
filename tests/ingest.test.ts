@@ -1,0 +1,192 @@
+import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import type { Db } from "../lib/db/client";
+import {
+  ingestSlip,
+  SlipUnreadableError,
+  type IngestInput,
+} from "../lib/slips/ingest";
+import type { SlipData } from "../lib/slips/read";
+import {
+  deleteTransaction,
+  listTransactions,
+  monthSummary,
+  updateTransaction,
+} from "../lib/transactions";
+import { clearDb, slip, testDb } from "./helpers";
+
+let db: Db;
+beforeAll(async () => {
+  db = await testDb();
+});
+beforeEach(() => clearDb(db));
+const input = (
+  attachmentId: string,
+  over: Partial<IngestInput> = {},
+): IngestInput => ({
+  attachmentId,
+  image: { data: Buffer.alloc(0), mediaType: "image/png" },
+  sentAt: new Date("2026-12-30T08:00:00Z"),
+  messageUrl: "https://discord.com/channels/1/2/3",
+  note: null,
+  ownerNames: ["สมชาย จริงใจ"],
+  ...over,
+});
+const add = (
+  id: string,
+  data: Partial<SlipData> = {},
+  over: Partial<IngestInput> = {},
+) => ingestSlip(db, async () => slip(data), input(id, over));
+
+describe("บันทึกสลิป", () => {
+  it("บันทึกครบทุกช่อง", async () => {
+    const r = await add("a1", {}, { note: "มื้อเที่ยง" });
+    expect(r).toMatchObject({
+      kind: "saved",
+      dateGuessed: false,
+      tx: {
+        type: "expense",
+        amountSatang: 125050,
+        category: "อาหาร",
+        note: "มื้อเที่ยง",
+        occurredAt: new Date("2026-12-30T07:05:00Z"),
+      },
+    });
+  });
+  it("สลิปเดิมส่งคนละรูปไม่บันทึกซ้ำ", async () => {
+    await add("a1");
+    expect((await add("a2", { reference: "01636414-0512abc" })).kind).toBe(
+      "duplicate",
+    );
+    expect(await listTransactions(db, {})).toHaveLength(1);
+  });
+  it("รหัสอ้างอิงอ่านเพี้ยนบางตัวอักษรก็ยังกันซ้ำได้", async () => {
+    await add("a1", { reference: "202612306AbcuibilFEEMMfRx" });
+    expect(
+      (await add("a2", { reference: "202612306AbcuibifEEmMfRx" })).kind,
+    ).toBe("duplicate");
+  });
+  it("รายการคนละใบที่ยอดและเวลาเท่ากันไม่นับว่าซ้ำ", async () => {
+    await add("a1", { reference: "015364140512BTF01234" });
+    expect((await add("a2", { reference: "015364140512BTF01235" })).kind).toBe(
+      "saved",
+    );
+    await add("b1", { reference: "202612306AbcuibilFEEMMfRx" });
+    expect(
+      (await add("b2", { reference: "202612306QwtyzKpLsNvDhJg" })).kind,
+    ).toBe("saved");
+    expect(
+      (await add("b3", { reference: "202612306AbcuibilFEEMMfRy", minute: 6 }))
+        .kind,
+    ).toBe("saved");
+  });
+  it("ไม่มีรหัสอ้างอิงก็ยังกันซ้ำได้", async () => {
+    await add("a1", { reference: null });
+    expect((await add("a2", { reference: null })).kind).toBe("duplicate");
+    expect((await add("a3", { reference: null, amount: "10" })).kind).toBe(
+      "saved",
+    );
+  });
+  it("รูปที่อ่านแล้วไม่เรียก AI อีก แม้ลบรายการไปแล้ว", async () => {
+    const read = vi.fn(async () => slip());
+    const r = await ingestSlip(db, read, input("a1"));
+    if (r.kind !== "saved") throw new Error("expected saved");
+    await deleteTransaction(db, r.tx.id);
+    expect((await ingestSlip(db, read, input("a1"))).kind).toBe(
+      "already_processed",
+    );
+    expect(read).toHaveBeenCalledTimes(1);
+    expect((await add("a2")).kind).toBe("saved");
+  });
+  it("ข้ามรูปที่ไม่ใช่สลิป", async () => {
+    expect((await add("a1", { is_slip: false })).kind).toBe("not_slip");
+    expect(await listTransactions(db, {})).toHaveLength(0);
+  });
+  it("อ่านวันที่ไม่ออกใช้เวลาที่ส่งและแจ้งไว้", async () => {
+    expect(await add("a1", { day: null })).toMatchObject({
+      dateGuessed: true,
+      tx: { occurredAt: new Date("2026-12-30T08:00:00Z") },
+    });
+  });
+  it("อ่านล้มเหลวแล้วลองใหม่ได้", async () => {
+    await expect(add("a1", { amount: null })).rejects.toThrow(
+      SlipUnreadableError,
+    );
+    await expect(
+      ingestSlip(db, async () => Promise.reject(new Error("API")), input("a1")),
+    ).rejects.toThrow("API");
+    expect((await add("a1")).kind).toBe("saved");
+  });
+});
+
+describe("สรุปและค้นหา", () => {
+  beforeEach(async () => {
+    await add("e1", { reference: "R1", amount: "100" });
+    await add("e2", {
+      reference: "R2",
+      amount: "50.25",
+      category: "เดินทาง",
+      memo: "ลด 50%",
+    });
+    await add("i1", {
+      reference: "R3",
+      amount: "1000",
+      sender: { name: "มาลี", bank: null },
+      receiver: { name: "สมชาย จริงใจ", bank: null },
+    });
+    await add("p1", {
+      reference: "R4",
+      amount: "7",
+      sender: { name: null, bank: null },
+    });
+    await add("t1", {
+      reference: "R5",
+      amount: "500",
+      receiver: { name: "สมชาย จริงใจ", bank: null },
+    });
+    // 1 ม.ค. 2570 เวลา 00:30 น. ตามเวลาไทย
+    await add(
+      "n1",
+      {
+        reference: "R6",
+        amount: "9",
+        day: 1,
+        month: 1,
+        year: 2570,
+        hour: 0,
+        minute: 30,
+      },
+      { sentAt: new Date("2027-01-01T01:00:00Z") },
+    );
+  });
+  it("ไม่นับรายการรอระบุและโอนให้ตัวเอง", async () => {
+    expect(await monthSummary(db, "2026-12")).toEqual({
+      income: 100000,
+      expense: 15025,
+      pendingCount: 1,
+      byCategory: [
+        { category: "อาหาร", total: 10000 },
+        { category: "เดินทาง", total: 5025 },
+      ],
+    });
+    expect((await monthSummary(db, "2027-01")).expense).toBe(900);
+  });
+  it("กรองและค้นหา โดย % เป็นตัวอักษรธรรมดา", async () => {
+    expect(await listTransactions(db, { month: "2026-12" })).toHaveLength(5);
+    expect(await listTransactions(db, { type: "income" })).toHaveLength(1);
+    expect(await listTransactions(db, { category: "เดินทาง" })).toHaveLength(1);
+    expect(await listTransactions(db, { q: "50%" })).toHaveLength(1);
+    expect(await listTransactions(db, { q: "ป้าแดง" })).toHaveLength(4);
+  });
+  it("แก้ไขแล้วยอดเปลี่ยนตาม และ id มั่วไม่ทำให้พัง", async () => {
+    const [p] = await listTransactions(db, { type: "pending" });
+    await updateTransaction(db, p!.id, { type: "expense" });
+    expect(await monthSummary(db, "2026-12")).toMatchObject({
+      expense: 15725,
+      pendingCount: 0,
+    });
+    expect(
+      await updateTransaction(db, "nope", { type: "expense" }),
+    ).toBeUndefined();
+    expect(await deleteTransaction(db, "nope")).toBe(false);
+  });
+});
