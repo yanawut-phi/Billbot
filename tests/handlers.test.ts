@@ -985,6 +985,18 @@ describe("/recurring", () => {
   it("ไม่ได้ตั้งห้องสรุป บอกว่าจะไม่เตือน", async () => {
     expect(await answer(NET)).toContain("DISCORD_SUMMARY_CHANNEL_ID");
   });
+  it("บอกวิธียกเลิกใต้รายการประจำ และไม่บอกเมื่อไม่มีอะไรให้ยกเลิก", async () => {
+    const footer = async (options: Record<string, string>) => {
+      const i = recurring(options);
+      await setup().onInteraction(i);
+      const [reply] = i.editReply.mock.calls[0]!;
+      return reply.embeds?.[0]?.toJSON().footer?.text;
+    };
+    const hint = "ยกเลิกได้โดยใส่ amount เป็น 0";
+    expect(await footer(NET)).toBe(hint);
+    expect(await footer({})).toBe(hint);
+    expect(await footer({ name: "ค่าเน็ต", amount: "0" })).toBeUndefined();
+  });
   it("ชื่อยาวและมีหลายสิบรายการ ยังแสดงได้ไม่เกินที่ Discord รับ", async () => {
     for (let n = 0; n < 60; n++)
       await answer({ ...NET, name: `${n}${"ก".repeat(100)}` });

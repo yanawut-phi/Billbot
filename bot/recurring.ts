@@ -148,7 +148,8 @@ export function createRecurringCommand(db: Db, hasSummaryRoom: boolean) {
               new EmbedBuilder()
                 .setColor(COLOR)
                 .setTitle("รายการประจำทุกเดือน")
-                .setDescription(describe(items)),
+                .setDescription(describe(items))
+                .setFooter({ text: "ยกเลิกได้โดยใส่ amount เป็น 0" }),
             ],
           }
         : {
