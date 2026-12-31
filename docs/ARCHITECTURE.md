@@ -1,6 +1,6 @@
 # สถาปัตยกรรม
 
-ปรับล่าสุด 31 ธ.ค. 2569 หลังเพิ่มการจำหมวด รายการประจำ และ QR วิธีติดตั้งและใช้งานอยู่ใน [README](../README.md)
+ปรับล่าสุด 31 ธ.ค. 2569 หลังเพิ่มตารางอีเมลธนาคารและรายงานเทียบ วิธีติดตั้งและใช้งานอยู่ใน [README](../README.md)
 
 ## ภาพรวม
 
@@ -56,6 +56,7 @@ flowchart TB
   bot --> rooms[bot/rooms]
   bot --> clock[bot/summary-clock]
   clock --> rooms
+  rooms --> ui
   clock --> summary[bot/summary]
   clock --> weekly[bot/weekly-backup]
   weekly --> backup
@@ -63,6 +64,13 @@ flowchart TB
   summary --> overview
   summary --> state[lib/state]
   clock --> recur[bot/recurring]
+  clock --> mailreport[bot/mail-report]
+  mailreport --> ui
+  mailreport --> match[lib/mail/match]
+  mailreport --> state
+  match --> tx
+  match --> banks[lib/mail/banks]
+  match --> client
   inter --> recur
   recur --> ui
   recur --> recurring[lib/recurring]
@@ -77,6 +85,13 @@ flowchart TB
   state --> client
   handlers --> flow[bot/slip-flow]
   handlers --> inter[bot/interactions]
+  bot --> slipcmd[bot/slip-command]
+  inter --> slipcmd
+  slipcmd --> flow
+  slipcmd --> tx
+  inter --> edit[bot/edit]
+  edit --> ui
+  edit --> tx
   inter --> flow
   inter --> manual[bot/manual]
   inter --> budget
@@ -88,14 +103,15 @@ flowchart TB
   inter --> cid[bot/custom-id]
   ui --> cid
   flow --> ingest[lib/slips/ingest]
-  flow --> read[lib/slips/read]
+  flow --> gemini[lib/gemini]
+  index --> read[lib/slips/read]
   index --> qr[lib/slips/qr]
   qr --> read
   ingest --> memory[lib/category-memory]
-  inter --> memory
+  edit --> memory
   memory --> state
   ingest --> state
-  read --> gemini[lib/gemini]
+  read --> gemini
   inter --> tx[lib/transactions]
   ingest --> names[lib/slips/names]
   ingest --> tx
@@ -118,21 +134,24 @@ flowchart TB
   auth --> client
 ```
 
-แผนภาพละโมดูลพื้นฐาน (`categories`, `dates`, `money`, `text`) `periods`, `chart`, `errors` และ `bot/queue` ไว้ รวมถึงเส้นที่ใช้แค่ชนิดข้อมูลหรือค่าคงที่ วัดด้วย madge: 65 โมดูลใน `app`, `bot` และ `lib` ไม่มี circular dependency และไม่มีเส้นที่ผิดกฎการพึ่งพาด้านล่าง
+แผนภาพละโมดูลพื้นฐาน (`categories`, `dates`, `money`, `text`) `periods`, `chart`, `errors` และ `bot/queue` ไว้ รวมถึงเส้นที่ใช้แค่ชนิดข้อมูลหรือค่าคงที่ วัดด้วย madge: 71 โมดูลใน `app`, `bot` และ `lib` ไม่มี circular dependency และไม่มีเส้นที่ผิดกฎการพึ่งพาด้านล่าง
 
 | โมดูล | หน้าที่ |
 |---|---|
 | `bot/index.ts` | จุดเริ่ม: อ่าน config สร้าง client และเรียก `createBot` |
 | `bot/app.ts` | เริ่มและหยุดบอท ต่อ event ของ Discord |
-| `bot/rooms.ts` | หาห้องที่ตั้งไว้ และตรวจสิทธิ์ของบอทในห้อง |
-| `bot/summary-clock.ts` | ดูนาฬิกา แล้วสั่งส่งสรุปเมื่อครบวัน เดือน และปี ส่งไฟล์สำรอง และเตือนรายการประจำ |
+| `bot/rooms.ts` | หาห้องที่ตั้งไว้ ตรวจสิทธิ์ของบอทในห้อง และดูว่ามีคนอื่นเห็นห้องไหม |
+| `bot/summary-clock.ts` | ดูนาฬิกา แล้วสั่งส่งสรุปเมื่อครบวัน เดือน และปี ส่งไฟล์สำรอง เตือนรายการประจำ และส่งรายงานเทียบอีเมล งานที่พลาดไม่หยุดงานอื่น |
 | `bot/weekly-backup.ts` | ส่งไฟล์สำรองเข้าห้องสรุปสัปดาห์ละครั้ง หรือบอกเหตุผลที่ส่งไม่ได้ |
 | `bot/slip-flow.ts` | จากรูปจนได้คำตอบ: ดาวน์โหลด อ่าน บันทึก ตอบ |
-| `bot/interactions.ts` | รับคำสั่ง ปุ่ม และหน้าต่างแก้ไข |
+| `bot/interactions.ts` | ตรวจว่าเป็นเจ้าของ แจกคำสั่งไปให้ไฟล์ของแต่ละคำสั่ง และทำงานตามปุ่มของรายการ |
+| `bot/slip-command.ts` | คำสั่ง `/slip` |
+| `bot/edit.ts` | ตรวจและบันทึกค่าจากหน้าต่างแก้ไข |
 | `bot/manual.ts` | `/income` และ `/expense` บันทึกเงินที่ไม่มีสลิปและเงินที่มีอยู่เดิม |
 | `bot/chart.ts` | วาดกราฟแท่งเป็น PNG ให้ข้อความสรุป |
 | `bot/budget.ts` | คำสั่ง `/budget` และข้อความเตือนงบ |
 | `bot/recurring.ts` | คำสั่ง `/recurring` ข้อความเตือน และปุ่มบันทึกจากข้อความเตือน |
+| `bot/mail-report.ts` | รายงานเทียบอีเมลธนาคารกับสลิปหลังแปดโมงเช้า ไม่ส่งอะไรจนกว่าจะมีอีเมลในระบบ |
 | `bot/custom-id.ts` | สร้างและแกะ id ของปุ่มที่เดียว |
 | `bot/handlers.ts` | ประกอบ `slip-flow` กับ `interactions` |
 | `bot/inbox.ts` | อ่านข้อความในห้องตามลำดับ จำตำแหน่ง และลองใหม่เมื่อพลาด |
@@ -142,17 +161,20 @@ flowchart TB
 | `bot/ui.ts` | สร้างข้อความ ปุ่ม และหน้าต่างแก้ไข |
 | `lib/slips/ingest.ts` | กฎการบันทึก: วันที่ ยอด สลิปซ้ำ |
 | `lib/slips/read.ts` | คำสั่งให้ AI อ่านสลิป และตรวจรูปแบบคำตอบ |
-| `lib/gemini.ts` | เรียก Gemini ให้ตอบเป็น JSON พร้อมเพดานเวลาและการลองซ้ำ ใช้ร่วมกันระหว่างสลิปกับอีเมล |
+| `lib/gemini.ts` | เรียก Gemini ให้ตอบเป็น JSON พร้อมเพดานเวลาและการลองซ้ำ และแปล error เป็นข้อความที่เจ้าของแก้เองได้ ใช้ร่วมกันระหว่างสลิปกับอีเมล |
 | `lib/mail/read.ts` | คำสั่งให้ AI อ่านอีเมลธนาคาร **ยังไม่มีบอทเรียกใช้** ดู [แบบ](BANK_EMAIL_DESIGN.md) |
 | `lib/mail/check.ts` | เทียบคำตอบของ AI กับข้อความในอีเมล ยอดหรือทิศทางที่ยืนยันไม่ได้ไม่คืนเป็นรายการ |
+| `lib/mail/banks.ts` | รายชื่อธนาคาร: โดเมนของผู้ส่ง และชื่อแบบเต็มกับแบบย่อ เพิ่มธนาคารที่ไฟล์นี้ |
 | `lib/slips/qr.ts` | หา QR ในรูป ตรวจตัวตรวจ และแกะเลขอ้างอิง ทำไปพร้อมกับที่ AI อ่าน |
+| `lib/mail/store.ts` | จำผลอ่านของอีเมลแต่ละฉบับลง `bank_mails` **ยังไม่มีบอทเรียกใช้** |
+| `lib/mail/match.ts` | หาว่าอีเมลฉบับไหนเป็นรายการเดียวกับสลิปใบไหน อ่านอย่างเดียว |
 | `lib/slips/names.ts` | เทียบชื่อเพื่อแยกรายรับกับรายจ่าย |
 | `lib/transactions.ts` | query ของรายการ |
 | `lib/overview.ts` | ยอดรวม หมวดหมู่ และค่าในกราฟของวัน เดือน หรือปี |
 | `lib/budgets.ts` | งบต่อหมวด ยอดที่ใช้ไป และจำว่าเตือนถึงระดับไหนแล้ว |
 | `lib/recurring.ts` | รายการประจำ และหาว่ารอบไหนครบกำหนดแล้วยังไม่มีในระบบ |
 | `lib/category-memory.ts` | จำและเรียกหมวดที่เจ้าของแก้ให้ผู้รับแต่ละชื่อ |
-| `lib/state.ts` | จำค่าของบอทลงตาราง `bot_state` |
+| `lib/state.ts` | จำและอ่านค่าของบอทในตาราง `bot_state` |
 | `lib/balance.ts` | คงเหลือกับเงินออมสะสม และการดึงเงินออมมาชดเชย |
 | `lib/categories.ts` | ประเภท หมวดหมู่ และหมวดไหนเปลี่ยนเงินก้อนไหน |
 | `lib/periods.ts` | รูปแบบของช่วงเวลา การเลื่อนช่วง และช่วงไหนจบแล้ว |
@@ -252,6 +274,23 @@ erDiagram
     integer day_of_month
     text handled_month
   }
+  bank_mails {
+    text mail_id PK
+    text message_id
+    text outcome
+    uuid transaction_id
+    text direction
+    bigint amount_satang
+    timestamptz occurred_at
+    boolean time_guessed
+    text own_kind
+    text bank
+    text own_account
+    text counter_account
+    text counter_name
+    text counter_bank
+    timestamptz processed_at
+  }
   login_failures {
     uuid id PK
     text ip_hash
@@ -263,7 +302,9 @@ erDiagram
 
 `budgets` มีงบปัจจุบันของแต่ละหมวดเท่านั้น ไม่เก็บงบย้อนหลัง ถ้ายังไม่ได้สร้างตารางนี้ เว็บและสรุปจะทำงานเหมือนไม่ได้ตั้งงบ ส่วน `/budget` จะบอกให้รัน `npm run db:migrate`
 
-`recurring` ถ้ายังไม่ได้สร้างตารางนี้ บอทไม่เตือน และการสำรองข้ามตารางนี้ไป ส่วนอื่นทำงานตามปกติ
+`recurring` และ `bank_mails` ถ้ายังไม่ได้สร้างตาราง บอทไม่เตือนและไม่ส่งรายงานเทียบ ส่วนการสำรองข้ามตารางนั้นไป ส่วนอื่นทำงานตามปกติ
+
+`bank_mails` ไม่เก็บเนื้อหาอีเมล และฐานข้อมูลไม่รับเลขบัญชียาวกว่าสี่ตัว
 
 ## สัญญาที่ห้ามเปลี่ยนโดยไม่วางแผน
 
@@ -272,11 +313,11 @@ erDiagram
 | ปุ่มใน Discord | `edit:` `delete:` `delete-yes:` `delete-no:` `type-<ประเภท>:` `deposit:` `withdraw:` ตามด้วย id, `retry:<ข้อความ>[:<รูป>]`, `save:<id>`, `recurring:<id>:<เดือน>` | ปุ่มในข้อความเก่ากดไม่ได้ |
 | id ของรายการ | คำนวณจาก id ของรูป (`transactionId`) | กู้คำตอบหลังบอทดับไม่ได้ |
 | `dedupe_key` | `ref:<รหัส>:<สตางค์>:<เวลา>` หรือ `data:...` ส่วนที่พิมพ์เองเป็น `manual:<id ของคำสั่ง>` และที่กดจากข้อความเตือนเป็น `manual:recurring:<id>:<เดือน>` | สลิปเก่าอาจถูกบันทึกซ้ำ |
-| `bot_state` | คีย์ `last_message_id`, `active_instance`, `last_summary`, `last_backup_week`, `last_backup_warning`, `category:<ชื่อผู้รับ>` (หมวดที่จำ) และ `qr:<เลขอ้างอิง>` (id ของรายการ) | บอทเริ่มนับใหม่ ข้ามรูปที่ค้าง และส่งสรุปของเมื่อวานกับไฟล์สำรองอีกครั้ง |
+| `bot_state` | คีย์ `last_message_id`, `active_instance`, `last_summary`, `last_backup_week`, `last_backup_warning`, `last_mail_report`, `category:<ชื่อผู้รับ>` (หมวดที่จำ) และ `qr:<เลขอ้างอิง>` (id ของรายการ) | บอทเริ่มนับใหม่ ข้ามรูปที่ค้าง และส่งสรุปของเมื่อวานกับไฟล์สำรองอีกครั้ง |
 | หมวดของเงินตัวเอง | `เงินออม` `ถอนเงินออม` `ยอดยกมา` `เงินออมยกมา` ใช้คู่กับประเภท `transfer` | คงเหลือและเงินออมย้อนหลังผิด |
 | คุกกี้ `slip_session` | `<หมดอายุ>.<ลายเซ็น>` | ทุกเครื่องต้องล็อกอินใหม่ |
 | URL ของเว็บ | `/?period=` และ `/transactions?period=&type=&category=&q=` โดย `period` เป็น `2026`, `2026-12` หรือ `2026-12-30` ส่วน `month=` แบบเดิมยังรับอยู่ | ลิงก์ที่บันทึกไว้ใช้ไม่ได้ |
-| ไฟล์สำรอง `.json` | `version` เป็น 1 และมีทุกช่องของห้าตาราง ไฟล์จากรุ่นก่อนไม่มี `recurring` และยังกู้ได้ ถ้าเพิ่มช่องในตาราง ต้องยังอ่านไฟล์เก่าได้ | กู้จากไฟล์ที่สำรองไว้ก่อนหน้าไม่ได้ |
+| ไฟล์สำรอง `.json` | `version` เป็น 1 และมีทุกช่องของหกตาราง ไฟล์จากรุ่นก่อนไม่มี `recurring` หรือ `bank_mails` และยังกู้ได้ ถ้าเพิ่มช่องในตาราง ต้องยังอ่านไฟล์เก่าได้ | กู้จากไฟล์ที่สำรองไว้ก่อนหน้าไม่ได้ |
 | ตัวแปรแวดล้อม | ตาม `env.example` | บอทหรือเว็บเริ่มไม่ได้ |
 
 ### เงื่อนไขที่ต้องจริงเสมอ
@@ -292,7 +333,7 @@ erDiagram
 
 ## การตัดสินใจสำคัญ
 
-- **กู้ข้อมูลลงฐานข้อมูลว่างเท่านั้น:** รวมกับข้อมูลที่มีอยู่ต้องตัดสินว่าฝั่งไหนถูก ซึ่งเดาแทนเจ้าของไม่ได้ ระหว่างกู้ล็อกทั้งห้าตารางไว้ บอทที่เพิ่งเปิดจึงเขียนแทรกไม่ได้
+- **กู้ข้อมูลลงฐานข้อมูลว่างเท่านั้น:** รวมกับข้อมูลที่มีอยู่ต้องตัดสินว่าฝั่งไหนถูก ซึ่งเดาแทนเจ้าของไม่ได้ ระหว่างกู้ล็อกทั้งหกตารางไว้ บอทที่เพิ่งเปิดจึงเขียนแทรกไม่ได้
 - **วาดกราฟใน Discord ด้วย `next/og`:** มากับ Next.js ที่ติดตั้งอยู่แล้ว และมีฟอนต์ในตัว ผลจึงเหมือนกันทุกเครื่อง ฟอนต์นั้นไม่มีภาษาไทย ในรูปจึงมีแต่ตัวเลข ส่วนคำอธิบายอยู่ในข้อความ ใช้แรมเพิ่มราว 100 MB หลังวาดครั้งแรก
 - **ใช้ `Dockerfile` แทน `railway.json`:** Railway เลิกอ่าน `railway.json` วันที่ 1 ม.ค. 2570 และ `Dockerfile` ย้ายไปผู้ให้บริการอื่นได้ เรียก `node` ตรงๆ เพื่อให้บอทได้รับสัญญาณปิด ส่วน Vercel เลือก Next.js ก่อน `Dockerfile` จึงห้ามเปลี่ยนชื่อเป็น `Dockerfile.vercel`
 - **แยกบอทจากเว็บ:** การอ่านรูปในห้องอัตโนมัติต้องต่อ Discord ค้างไว้ ซึ่งฟังก์ชันของ Vercel ทำไม่ได้

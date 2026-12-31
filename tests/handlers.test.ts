@@ -1038,6 +1038,15 @@ describe("/recurring", () => {
     await press(`recurring:${item!.id}:2027-02`);
     expect(await all()).toHaveLength(2);
   });
+  it("เลื่อนวันครบกำหนดหลังได้คำเตือน กดปุ่มเดิมได้วันนี้ ไม่ใช่วันที่ยังมาไม่ถึง", async () => {
+    await answer(NET);
+    const [item] = await listRecurring(db);
+    await answer({ ...NET, day: "31" });
+    await press(`recurring:${item!.id}:2026-12`);
+    expect(await all()).toMatchObject([
+      { occurredAt: new Date("2026-12-29T17:00:00Z") },
+    ]);
+  });
   it("กดบันทึกหลังยกเลิกรายการประจำแล้ว ไม่บันทึก", async () => {
     await answer(NET);
     const [item] = await listRecurring(db);

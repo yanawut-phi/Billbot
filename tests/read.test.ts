@@ -1,7 +1,8 @@
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { expect, test } from "vitest";
-import { createSlipReader, explainAiError } from "../lib/slips/read";
+import { explainAiError } from "../lib/gemini";
+import { createSlipReader } from "../lib/slips/read";
 
 const slip = {
   is_slip: true,

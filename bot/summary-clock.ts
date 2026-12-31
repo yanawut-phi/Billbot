@@ -1,7 +1,9 @@
+import type { MessageCreateOptions } from "discord.js";
 import { dayKey } from "../lib/dates";
 import type { Db } from "../lib/db/client";
 import { drawBars } from "./chart";
 import { Retrier } from "./inbox";
+import { reportDay, sendMailReport } from "./mail-report";
 import type { SerialQueue } from "./queue";
 import { sendRecurringReminders } from "./recurring";
 import { TO_POST, type Rooms } from "./rooms";
@@ -20,7 +22,7 @@ type SummaryClockDeps = {
   logError: (error: unknown) => void;
 };
 
-/** ส่งสรุปเมื่อครบวัน เดือน และปี ส่งไฟล์สำรองทุกสัปดาห์ และเตือนรายการประจำที่ยังไม่เห็น */
+/** ส่งสรุปเมื่อครบวัน เดือน และปี ส่งไฟล์สำรองทุกสัปดาห์ เตือนรายการประจำ และเทียบอีเมลกับสลิปทุกเช้า */
 export function createSummaryClock({
   db,
   queue,
@@ -30,13 +32,14 @@ export function createSummaryClock({
   isStopping,
   logError,
 }: SummaryClockDeps) {
-  let checkedDay = "";
-  let sending = "สรุป";
+  let checked = "";
+  /** ชื่องานที่ใช้บอกใน log เมื่อรอบนี้พลาด */
+  let failed = "สรุป";
   let timer: NodeJS.Timeout | undefined;
   const retrier = new Retrier(
     () =>
       queue.add(async () => {
-        sending = "สรุป";
+        failed = "สรุป";
         // อ่านสลิปที่ค้างก่อน ยอดจะได้ครบ และถ้ามีบอทอีกตัวมาแทนแล้วจะได้หยุดโดยไม่ส่งซ้ำ
         await readPending();
         if (isStopping() || !enabled) return;
@@ -47,28 +50,46 @@ export function createSummaryClock({
           console.warn(
             `ส่งสรุปแบบไม่มีกราฟ เพราะบอทขาดสิทธิ์ Attach Files ในห้อง #${channel.name}`,
           );
-        await sendSummaries(
-          db,
-          (body) => channel.send(body),
-          new Date(),
-          canAttach ? drawBars : null,
-        );
-        sending = "ไฟล์สำรอง";
-        await sendWeeklyBackup(db, (body) => channel.send(body), {
-          blocked: rooms.isPublic(channel)
-            ? "เพราะคนอื่นในเซิร์ฟเวอร์เห็นห้องนี้ ตั้งเป็นห้องส่วนตัวแล้วบอทจะส่งให้ในวันถัดไป"
-            : !canAttach
-              ? "เพราะบอทขาดสิทธิ์ Attach Files ในห้องนี้ เปิดสิทธิ์แล้วบอทจะส่งให้ในวันถัดไป"
-              : undefined,
-        });
-        sending = "คำเตือนรายการประจำ";
-        await sendRecurringReminders(db, (body) => channel.send(body));
+        const send = (body: MessageCreateOptions) => channel.send(body);
+        const jobs: [name: string, run: () => Promise<void>][] = [
+          [
+            "สรุป",
+            () =>
+              sendSummaries(db, send, new Date(), canAttach ? drawBars : null),
+          ],
+          [
+            "ไฟล์สำรอง",
+            () =>
+              sendWeeklyBackup(db, send, {
+                blocked: async () => {
+                  const others = await rooms.outsiders(channel);
+                  if (others)
+                    return `เพราะ${others} เห็นห้องนี้ด้วย ตั้งเป็นห้องส่วนตัวที่มีแค่คุณกับบอท แล้วบอทจะส่งให้ในวันถัดไป หรือใช้ npm run export บนคอมแทน`;
+                  if (!canAttach)
+                    return "เพราะบอทขาดสิทธิ์ Attach Files ในห้องนี้ เปิดสิทธิ์แล้วบอทจะส่งให้ในวันถัดไป";
+                },
+              }),
+          ],
+          ["คำเตือนรายการประจำ", () => sendRecurringReminders(db, send)],
+          ["รายงานเทียบอีเมล", () => sendMailReport(db, send)],
+        ];
+        // ทำครบทุกงานแม้มีงานที่พลาด รอบที่ลองใหม่ส่งเฉพาะที่ค้าง เพราะแต่ละงานจำสิ่งที่ส่งแล้วไว้เอง
+        const errors = new Map<string, unknown>();
+        for (const [name, run] of jobs) {
+          if (isStopping()) return;
+          await run().catch((error: unknown) => errors.set(name, error));
+        }
+        if (errors.size === 0) return;
+        failed = [...errors.keys()].join("และ");
+        throw new AggregateError(errors.values());
       }),
     (error, delay) => {
       if (isStopping()) return;
-      logError(error);
+      (error instanceof AggregateError ? error.errors : [error]).forEach(
+        logError,
+      );
       console.error(
-        `ส่ง${sending}ไม่สำเร็จ จะลองใหม่ใน ${Math.round(delay / 1000)} วินาที`,
+        `ส่ง${failed}ไม่สำเร็จ จะลองใหม่ใน ${Math.round(delay / 1000)} วินาที`,
       );
     },
   );
@@ -82,9 +103,11 @@ export function createSummaryClock({
         return;
       }
       const check = () => {
-        const today = dayKey(new Date());
-        if (isStopping() || today === checkedDay) return;
-        checkedDay = today;
+        const now = new Date();
+        // เปลี่ยนสองครั้งต่อวัน คือเที่ยงคืนและตอนที่ถึงเวลารายงานอีเมล
+        const round = `${dayKey(now)} ${reportDay(now)}`;
+        if (isStopping() || round === checked) return;
+        checked = round;
         void retrier.run();
       };
       // ดูนาฬิกาทุกนาทีแทนการตั้งปลุกครั้งเดียว เพราะคอมอาจหลับข้ามเที่ยงคืน

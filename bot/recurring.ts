@@ -9,7 +9,7 @@ import {
   type ChatInputCommandInteraction,
 } from "discord.js";
 import { isSlipCategory, SLIP_CATEGORIES, TYPE_LABEL } from "../lib/categories";
-import { thai } from "../lib/dates";
+import { dayKey, thai } from "../lib/dates";
 import type { Db } from "../lib/db/client";
 import type { Recurring, Transaction } from "../lib/db/schema";
 import { formatBaht, isZeroBaht, parseBaht } from "../lib/money";
@@ -28,12 +28,10 @@ import {
 import { arabicDigits, cleanText } from "../lib/text";
 import { saveManual } from "../lib/transactions";
 import { customId } from "./custom-id";
-import { button, plain, row, txMessage } from "./ui";
+import { button, fitLines, plain, row, txMessage } from "./ui";
 
 const COLOR = 0x7c6cf0;
 const NAME_MAX = 50;
-/** Discord รับคำอธิบายไม่เกิน 4,096 ตัว เผื่อที่ไว้บอกจำนวนที่เหลือ */
-const LIST_MAX = 4000;
 
 export const recurringCommandDefinition = new SlashCommandBuilder()
   .setName("recurring")
@@ -63,19 +61,6 @@ export const recurringCommandDefinition = new SlashCommandBuilder()
 
 const line = (item: Recurring) =>
   `ทุกวันที่ ${item.day} ${plain(item.name)} ${TYPE_LABEL[recurringType(item)]} ${formatBaht(item.amountSatang)} (${item.category})`;
-
-function describe(items: Recurring[]): string {
-  const lines: string[] = [];
-  let length = 0;
-  for (const text of items.map(line)) {
-    length += text.length + 1;
-    if (length > LIST_MAX) break;
-    lines.push(text);
-  }
-  const hidden = items.length - lines.length;
-  if (hidden) lines.push(`และอีก ${hidden} รายการ`);
-  return lines.join("\n");
-}
 
 function parseDay(text: string): number | null {
   const day = /^\s*\d{1,2}\s*$/.test(arabicDigits(text))
@@ -148,7 +133,7 @@ export function createRecurringCommand(db: Db, hasSummaryRoom: boolean) {
               new EmbedBuilder()
                 .setColor(COLOR)
                 .setTitle("รายการประจำทุกเดือน")
-                .setDescription(describe(items))
+                .setDescription(fitLines(items.map(line), "รายการ"))
                 .setFooter({ text: "ยกเลิกได้โดยใส่ amount เป็น 0" }),
             ],
           }
@@ -181,11 +166,14 @@ export async function recordRecurring(
     });
     return;
   }
+  // เลื่อนวันครบกำหนดหลังส่งคำเตือนได้ ปุ่มเดิมต้องไม่ลงวันที่ยังมาไม่ถึง
+  const due = dueDay(month, item.day);
+  const today = dayKey(interaction.createdAt);
   const tx = await saveManual(db, `recurring:${id}:${month}`, {
     type: recurringType(item),
     category: item.category,
     amountSatang: item.amountSatang,
-    occurredAt: periodRange(dueDay(month, item.day)).from,
+    occurredAt: periodRange(due < today ? due : today).from,
     note: item.name,
   });
   await interaction.editReply(txMessage(tx));
@@ -193,12 +181,13 @@ export async function recordRecurring(
 
 const similarLine = (tx: Transaction) => {
   const name =
-    tx.note ??
-    (tx.type === "income" ? tx.senderName : tx.receiverName) ??
-    "ไม่มีชื่อ";
+    cleanText(
+      tx.note ?? (tx.type === "income" ? tx.senderName : tx.receiverName),
+      80,
+    ) ?? "ไม่มีชื่อ";
   const day = thai({ day: "numeric", month: "short" }).format(tx.occurredAt);
   const kind = tx.type === "pending" ? TYPE_LABEL.pending : tx.category;
-  return `• ${day} ${plain(name.slice(0, 80))} ${formatBaht(tx.amountSatang)} (${kind})`;
+  return `• ${day} ${plain(name)} ${formatBaht(tx.amountSatang)} (${kind})`;
 };
 
 function reminder({ item, month, due, similar }: DueRound) {

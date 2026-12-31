@@ -14,7 +14,7 @@ export async function testDb(): Promise<Db> {
 
 export async function clearDb(db: Db): Promise<void> {
   await db.execute(
-    sql`truncate transactions, processed_attachments, bot_state, login_failures, budgets, recurring`,
+    sql`truncate transactions, processed_attachments, bot_state, login_failures, budgets, recurring, bank_mails`,
   );
 }
 

@@ -39,9 +39,12 @@ export function bangkokDate(p: DateParts, near: Date): Date | null {
 const EARLIEST = Date.UTC(2000, 0, 1);
 const DAY_MS = 24 * 60 * 60 * 1000;
 
+/** เก่าเกินจะเป็นรายการจริง แปลว่าอ่านหรือพิมพ์ปีผิด */
+export const isTooOld = (date: Date) => date.getTime() < EARLIEST;
+
 /** รายการที่เกิดแล้วต้องไม่อยู่ในอนาคต (เผื่อนาฬิกาคลาดเคลื่อน 1 วัน) ถ้าอยู่แปลว่าอ่านหรือพิมพ์ปีผิด */
 export const isPlausibleDate = (date: Date, near: Date) =>
-  date.getTime() >= EARLIEST && date.getTime() <= near.getTime() + DAY_MS;
+  !isTooOld(date) && date.getTime() <= near.getTime() + DAY_MS;
 
 /** รูปแบบที่ใช้ในหน้าต่างแก้ไข: 30/12/2569 14:05 */
 export function parseDateInput(text: string, near = new Date()): Date | null {

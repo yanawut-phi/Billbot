@@ -1,8 +1,9 @@
 import type { Category } from "../categories";
-import { bangkokDate, toChristianYear } from "../dates";
+import { bangkokDate, isTooOld, toChristianYear } from "../dates";
 import { parseBaht } from "../money";
 import { isOwnerName } from "../slips/names";
 import { arabicDigits, cleanText, composeThai } from "../text";
+import { BANK_NAMES, bankOf } from "./banks";
 import type { BankMail, MailData, MailReader } from "./read";
 
 export type { BankMail } from "./read";
@@ -31,21 +32,6 @@ export type MailReading =
   | { kind: "not_transaction" }
   /** reason แสดงให้เจ้าของเห็นได้ ไม่มีเนื้อหาอีเมล */
   | { kind: "unreadable"; reason: string };
-
-/** ถ้าใช้ธนาคารเพิ่ม ให้เพิ่มโดเมนของผู้ส่งที่นี่ */
-const BANKS: Record<string, string> = {
-  "scb.co.th": "ไทยพาณิชย์",
-  "kkpfg.com": "เกียรตินาคินภัทร",
-};
-
-function bankOf(from: string): string | null {
-  const address = /<([^<>]*)>\s*$/.exec(from)?.[1] ?? from;
-  const host = address.trim().toLowerCase().split("@").at(-1)!;
-  const known = Object.entries(BANKS).find(
-    ([domain]) => host === domain || host.endsWith(`.${domain}`),
-  );
-  return known?.[1] ?? null;
-}
 
 const CURRENCY = /(?:บาท|THB|Baht|฿)/i;
 const FOREIGN = "USD|EUR|GBP|JPY|CNY|HKD|SGD|KRW|TWD|AUD|MYR|VND|LAK";
@@ -165,7 +151,8 @@ function transactionTime(
       { day, month, year: printed, ...(time ?? { hour: 0, minute: 0 }) },
       receivedAt,
     );
-    if (date) return { occurredAt: date, timeGuessed: time === null };
+    if (date && !isTooOld(date))
+      return { occurredAt: date, timeGuessed: time === null };
   }
   return { occurredAt: receivedAt, timeGuessed: true };
 }
@@ -186,18 +173,6 @@ function accountTail(text: string, value: string | null): string | null {
     ? digits.slice(-4)
     : null;
 }
-
-/** ชื่อที่ใช้แสดงกับแบบที่ธนาคารพิมพ์ ชื่อต้องตรงกับที่ใช้ใน BANKS */
-const BANK_NAMES: [string, RegExp][] = [
-  ["ไทยพาณิชย์", /\bSCB\b|ไทยพาณิชย์/i],
-  ["เกียรตินาคินภัทร", /\bKKP\b|เกียรตินาคิน|Kiatnakin/i],
-  ["กสิกรไทย", /\bKBANK\b|กสิกร|Kasikorn/i],
-  ["กรุงไทย", /\bKTB\b|กรุงไทย|Krungthai/i],
-  ["กรุงเทพ", /\bBBL\b|กรุงเทพ(?!ม|ฯ)|Bangkok Bank/i],
-  ["กรุงศรี", /\bBAY\b|กรุงศรี|Krungsri/i],
-  ["ทีทีบี", /\bTTB\b|ทีทีบี|ทหารไทยธนชาต/i],
-  ["ออมสิน", /\bGSB\b|ออมสิน/i],
-];
 
 /**
  * ธนาคารของอีกฝ่ายตามที่พิมพ์ในอีเมล AI เคยตอบธนาคารที่ส่งอีเมลมาแทนเมื่อไม่มีบอกไว้

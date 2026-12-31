@@ -90,10 +90,24 @@ describe("ส่งไฟล์สำรองทุกสัปดาห์", (
 });
 
 describe("ส่งไฟล์ไม่ได้", () => {
+  it("ส่งของสัปดาห์นี้แล้ว ไม่ถามซ้ำว่าส่งได้ไหม", async () => {
+    const box = outbox();
+    const blocked = vi.fn(async () => undefined);
+    for (const day of ["28", "29", "30"])
+      await sendWeeklyBackup(db, box.send, {
+        now: at(`2026-12-${day}T09:00`),
+        blocked,
+      });
+    expect(box.files()).toHaveLength(1);
+    expect(blocked).toHaveBeenCalledTimes(1);
+  });
   it("บอกเหตุผลสัปดาห์ละครั้งโดยไม่แนบไฟล์ และส่งให้เมื่อแก้แล้ว", async () => {
     const box = outbox();
-    const run = (time: string, blocked?: string) =>
-      sendWeeklyBackup(db, box.send, { now: at(time), blocked });
+    const run = (time: string, reason?: string) =>
+      sendWeeklyBackup(db, box.send, {
+        now: at(time),
+        blocked: async () => reason,
+      });
     await run("2026-12-29T09:00", "ห้องไม่เป็นส่วนตัว");
     await run("2026-12-30T09:00", "ห้องไม่เป็นส่วนตัว");
     expect(box.texts()).toEqual([

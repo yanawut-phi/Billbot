@@ -1,14 +1,8 @@
 import { randomUUID } from "node:crypto";
-import {
-  Events,
-  SlashCommandBuilder,
-  type Client,
-  type Message,
-} from "discord.js";
+import { Events, type Client, type Message } from "discord.js";
 import type { Db } from "../lib/db/client";
 import { describeError } from "../lib/errors";
 import type { SlipReader } from "../lib/slips/read";
-import { NOTE_MAX } from "../lib/transactions";
 import { budgetCommandDefinition, sendBudgetAlerts } from "./budget";
 import type { Config } from "./config";
 import { createHandlers } from "./handlers";
@@ -17,6 +11,7 @@ import { manualCommandDefinitions } from "./manual";
 import { SerialQueue } from "./queue";
 import { createRooms, TO_READ_SLIPS } from "./rooms";
 import { recurringCommandDefinition } from "./recurring";
+import { slipCommandDefinition } from "./slip-command";
 import { createSummaryClock } from "./summary-clock";
 
 export type BotDeps = {
@@ -46,16 +41,6 @@ const waitAtMost = (ms: number, work: Promise<unknown>) =>
     work,
     new Promise((resolve) => setTimeout(resolve, ms).unref()),
   ]);
-
-const slipCommandDefinition = new SlashCommandBuilder()
-  .setName("slip")
-  .setDescription("บันทึกสลิปโอนเงิน")
-  .addAttachmentOption((o) =>
-    o.setName("image").setDescription("รูปสลิป").setRequired(true),
-  )
-  .addStringOption((o) =>
-    o.setName("note").setDescription("โน้ตเพิ่มเติม").setMaxLength(NOTE_MAX),
-  );
 
 export function createBot({
   client,

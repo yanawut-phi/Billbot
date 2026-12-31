@@ -1,0 +1,23 @@
+CREATE TABLE "bank_mails" (
+	"mail_id" text PRIMARY KEY NOT NULL,
+	"message_id" text,
+	"outcome" text NOT NULL,
+	"transaction_id" uuid,
+	"direction" text,
+	"amount_satang" bigint,
+	"occurred_at" timestamp with time zone,
+	"time_guessed" boolean DEFAULT false NOT NULL,
+	"own_kind" text,
+	"bank" text,
+	"own_account" text,
+	"counter_account" text,
+	"counter_name" text,
+	"counter_bank" text,
+	"processed_at" timestamp with time zone DEFAULT now() NOT NULL,
+	CONSTRAINT "bank_mails_outcome_valid" CHECK ("bank_mails"."outcome" in ('watched', 'saved', 'matched', 'asked', 'waiting', 'unreadable', 'not_transaction')),
+	CONSTRAINT "bank_mails_direction_valid" CHECK ("bank_mails"."direction" in ('in', 'out')),
+	CONSTRAINT "bank_mails_own_kind_valid" CHECK ("bank_mails"."own_kind" in ('spending', 'saving')),
+	CONSTRAINT "bank_mails_amount_positive" CHECK ("bank_mails"."amount_satang" > 0),
+	CONSTRAINT "bank_mails_transaction_complete" CHECK ("bank_mails"."outcome" in ('waiting', 'unreadable', 'not_transaction') or ("bank_mails"."direction" is not null and "bank_mails"."amount_satang" is not null and "bank_mails"."occurred_at" is not null)),
+	CONSTRAINT "bank_mails_accounts_masked" CHECK (char_length("bank_mails"."own_account") <= 4 and char_length("bank_mails"."counter_account") <= 4)
+);

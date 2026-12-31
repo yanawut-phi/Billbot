@@ -3,6 +3,7 @@ import { z } from "zod";
 import { TX_TYPES } from "./categories";
 import type { Db } from "./db/client";
 import {
+  bankMails,
   botState,
   budgets,
   processedAttachments,
@@ -18,6 +19,7 @@ export const BACKUP_TABLES = {
   botState,
   budgets,
   recurring,
+  bankMails,
 };
 type Rows = {
   [
@@ -67,7 +69,7 @@ const backupSchema = z.strictObject({
       alertedLevel: z.int(),
     }),
   ),
-  // ไฟล์จากรุ่นก่อนไม่มีตารางนี้
+  // ไฟล์จากรุ่นก่อนไม่มีสองตารางนี้
   recurring: z
     .array(
       z.strictObject({
@@ -80,7 +82,46 @@ const backupSchema = z.strictObject({
       }),
     )
     .default([]),
+  bankMails: z
+    .array(
+      z.strictObject({
+        mailId: text,
+        messageId: optional,
+        outcome: z.enum([
+          "watched",
+          "saved",
+          "matched",
+          "asked",
+          "waiting",
+          "unreadable",
+          "not_transaction",
+        ]),
+        transactionId: z.guid().nullable(),
+        direction: z.enum(["in", "out"]).nullable(),
+        amountSatang: satang.nullable(),
+        occurredAt: date.nullable(),
+        timeGuessed: z.boolean(),
+        ownKind: z.enum(["spending", "saving"]).nullable(),
+        bank: optional,
+        ownAccount: optional,
+        counterAccount: optional,
+        counterName: optional,
+        counterBank: optional,
+        processedAt: date,
+      }),
+    )
+    .default([]),
 }) satisfies z.ZodType<Backup>;
+
+/**
+ * ต้องสำรองได้ก่อนรัน db:migrate ซึ่งเป็นตอนที่ควรสำรองที่สุด
+ * transaction ย่อยกันไม่ให้ตารางอื่นอ่านไม่ได้ไปด้วย
+ */
+const ifExists = <T>(tx: Db, read: (tx: Db) => Promise<T[]>): Promise<T[]> =>
+  tx.transaction(read).catch((error: unknown) => {
+    if (isTableMissing(error)) return [];
+    throw error;
+  });
 
 /** อ่านทุกตารางจากจังหวะเดียวกัน แม้บอทกำลังบันทึกอยู่ */
 export const readBackup = (db: Db): Promise<Backup> =>
@@ -91,13 +132,8 @@ export const readBackup = (db: Db): Promise<Backup> =>
       processedAttachments: await tx.select().from(processedAttachments),
       botState: await tx.select().from(botState),
       budgets: await tx.select().from(budgets),
-      // ต้องสำรองได้ก่อนรัน db:migrate ซึ่งเป็นตอนที่ควรสำรองที่สุด transaction ย่อยกันไม่ให้ตารางอื่นอ่านไม่ได้ไปด้วย
-      recurring: await tx
-        .transaction((t) => t.select().from(recurring))
-        .catch((error: unknown) => {
-          if (isTableMissing(error)) return [];
-          throw error;
-        }),
+      recurring: await ifExists(tx, (t) => t.select().from(recurring)),
+      bankMails: await ifExists(tx, (t) => t.select().from(bankMails)),
     }),
     { isolationLevel: "repeatable read", accessMode: "read only" },
   );
@@ -119,7 +155,7 @@ export const restoreBackup = (db: Db, backup: Backup): Promise<boolean> =>
   db.transaction(async (tx) => {
     // กันบอทที่เพิ่งเปิดเขียนแทรกระหว่างตรวจกับเขียน
     await tx.execute(
-      sql`lock table ${transactions}, ${processedAttachments}, ${botState}, ${budgets}, ${recurring} in exclusive mode`,
+      sql`lock table ${transactions}, ${processedAttachments}, ${botState}, ${budgets}, ${recurring}, ${bankMails} in exclusive mode`,
     );
     for (const table of Object.values(BACKUP_TABLES))
       if (await tx.$count(table)) return false;

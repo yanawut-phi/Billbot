@@ -11,6 +11,8 @@ import {
 } from "vitest";
 import { createBot } from "../bot/app";
 import type { Db } from "../lib/db/client";
+import { bankMails } from "../lib/db/schema";
+import { watchMail } from "../lib/mail/store";
 import type { SlipData } from "../lib/slips/read";
 import { setBudget } from "../lib/budgets";
 import { saveRecurring } from "../lib/recurring";
@@ -87,6 +89,10 @@ function open(
     summaryDenied?: bigint;
     /** ทุกคนในเซิร์ฟเวอร์เห็นห้องสรุป */
     publicSummary?: boolean;
+    /** เจ้าของเซิร์ฟเวอร์ ถ้าไม่ใช่เจ้าของบอท */
+    serverOwner?: string;
+    /** ถามข้อมูลเซิร์ฟเวอร์จาก Discord ไม่ได้ */
+    guildDown?: boolean;
   } = {},
 ) {
   let n = 0;
@@ -118,7 +124,12 @@ function open(
     }),
     guild: {
       memberCount: over.memberCount ?? 2,
+      ownerId: over.serverOwner ?? OWNER,
       roles: { everyone: EVERYONE },
+      fetch: async () => {
+        if (over.guildDown) throw new Error("ถาม Discord ไม่ได้");
+        return { approximateMemberCount: over.memberCount ?? 2 };
+      },
     },
     messages: { fetch: fetchMessages },
     send: vi.fn(async (_: any) => ({})),
@@ -538,6 +549,41 @@ describe("ห้องสรุป", () => {
       "ยังไม่เห็นรายการประจำ: ค่าเน็ต",
     ]);
   });
+  it("เทียบอีเมลของเมื่อวานกับสลิปตอนแปดโมงเช้า โดยไม่ส่งสรุปซ้ำ", async () => {
+    clock("2026-12-31T06:58");
+    await watchMail(
+      db,
+      { mailId: "m1", messageId: null },
+      {
+        kind: "transaction",
+        direction: "out",
+        bank: "ไทยพาณิชย์",
+        amountSatang: 60_00,
+        occurredAt: new Date("2026-12-30T12:30:00+07:00"),
+        timeGuessed: false,
+        ownAccount: "1234",
+        counterparty: { account: null, name: null, bank: null },
+        reference: null,
+        category: "อาหาร",
+      },
+    );
+    await db
+      .update(bankMails)
+      .set({ processedAt: new Date("2026-12-30T12:55:00+07:00") });
+    const bot = open({ summary: true });
+    await bot.ready();
+    await vi.waitFor(() => expect(sent(bot)).toHaveLength(1));
+    await vi.advanceTimersByTimeAsync(60 * 60_000);
+    expect(sent(bot)).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(4 * 60_000);
+    await vi.waitFor(() => expect(sent(bot)).toHaveLength(2));
+    await vi.advanceTimersByTimeAsync(30 * 60_000);
+    await bot.stop(0);
+    expect(sent(bot).map((e) => e.title)).toEqual([
+      "สรุปวันที่ 30 ธันวาคม 2569",
+      "เทียบอีเมลธนาคารกับสลิป 30 ธันวาคม 2569",
+    ]);
+  });
   it("ส่งไฟล์สำรองต่อจากสรุป และส่งอีกเมื่อข้ามไปวันจันทร์", async () => {
     clock("2027-01-03T23:57");
     const bot = open({ summary: true });
@@ -560,6 +606,11 @@ describe("ห้องสรุป", () => {
       "ส่วนตัว",
     ],
     [
+      "เซิร์ฟเวอร์เป็นของคนอื่น",
+      { serverOwner: "999" },
+      "เจ้าของเซิร์ฟเวอร์ เห็นห้องนี้ด้วย",
+    ],
+    [
       "บอทแนบไฟล์ในห้องสรุปไม่ได้",
       { summaryDenied: PermissionFlagsBits.AttachFiles },
       "Attach Files",
@@ -572,6 +623,19 @@ describe("ห้องสรุป", () => {
     await bot.stop(0);
     expect(backups(bot)[0].files).toBeUndefined();
     expect(backups(bot)[0].content).toContain(hint);
+    expect(sent(bot)).toHaveLength(1);
+  });
+  it("ตรวจไม่ได้ว่าใครเห็นห้องสรุป ไม่ส่งไฟล์สำรอง และลองใหม่", async () => {
+    clock("2026-12-31T08:00");
+    const bot = open({ summary: true, guildDown: true });
+    await bot.ready();
+    await vi.waitFor(() =>
+      expect(lines.join("\n")).toContain(
+        "ส่งไฟล์สำรองไม่สำเร็จ จะลองใหม่ใน 30",
+      ),
+    );
+    await bot.stop(0);
+    expect(backups(bot)).toEqual([]);
     expect(sent(bot)).toHaveLength(1);
   });
   it("ส่งไฟล์สำรองไม่สำเร็จ บอกใน log โดยไม่ส่งสรุปซ้ำ", async () => {
@@ -590,6 +654,106 @@ describe("ห้องสรุป", () => {
     await bot.stop(0);
     expect(sent(bot)).toHaveLength(1);
     expect(bot.proc.exitCode).toBe(0);
+  });
+  describe("งานประจำวันแต่ละอย่างไม่บังกัน", () => {
+    const JOBS = [
+      "สรุป",
+      "ไฟล์สำรอง",
+      "คำเตือนรายการประจำ",
+      "รายงานเทียบอีเมล",
+    ];
+    const jobOf = (body: any) =>
+      !body.embeds
+        ? "ไฟล์สำรอง"
+        : /^ยังไม่เห็นรายการประจำ/.test(body.embeds[0].data.title)
+          ? "คำเตือนรายการประจำ"
+          : /^เทียบอีเมล/.test(body.embeds[0].data.title)
+            ? "รายงานเทียบอีเมล"
+            : "สรุป";
+
+    /** วันที่มีครบทั้งสี่งาน */
+    async function openBusyDay() {
+      vi.useFakeTimers({
+        now: new Date("2026-12-31T09:00:00+07:00"),
+        toFake: [
+          "Date",
+          "setInterval",
+          "clearInterval",
+          "setTimeout",
+          "clearTimeout",
+        ],
+      });
+      await saveRecurring(
+        db,
+        { name: "ค่าเน็ต", day: 30, amountSatang: 599_00 },
+        new Date("2026-12-29T09:00:00+07:00"),
+      );
+      await watchMail(
+        db,
+        { mailId: "m1", messageId: null },
+        { kind: "unreadable", reason: "" },
+      );
+      await db
+        .update(bankMails)
+        .set({ processedAt: new Date("2026-12-30T12:55:00+07:00") });
+      const bot = open({ summary: true });
+      const done: string[] = [];
+      let broken: string[] = [];
+      let onSend = () => {};
+      bot.summary.mockImplementation(async (body: any) => {
+        onSend();
+        if (broken.includes(jobOf(body))) throw new Error("ส่งไม่ได้");
+        done.push(jobOf(body));
+        return {};
+      });
+      return {
+        bot,
+        done,
+        breakJobs: (...jobs: string[]) => void (broken = jobs),
+        whenSending: (job: () => void) => void (onSend = job),
+      };
+    }
+
+    it.each(JOBS)("ส่ง%sไม่ได้ งานที่เหลือยังส่งครบ", async (job) => {
+      const { bot, done, breakJobs } = await openBusyDay();
+      breakJobs(job);
+      await bot.ready();
+      await vi.waitFor(() =>
+        expect(lines.join("\n")).toContain(
+          `ส่ง${job}ไม่สำเร็จ จะลองใหม่ใน 30 วินาที`,
+        ),
+      );
+      expect(done).toEqual(JOBS.filter((name) => name !== job));
+
+      breakJobs();
+      await vi.advanceTimersByTimeAsync(31_000);
+      await vi.waitFor(() => expect(done).toHaveLength(4));
+      await vi.advanceTimersByTimeAsync(60 * 60_000);
+      await bot.stop(0);
+      expect(done.at(-1)).toBe(job);
+      expect(done).toHaveLength(4);
+    });
+    it("พลาดหลายงาน บอกใน log ครบทุกงานพร้อมสาเหตุ", async () => {
+      const { bot, done, breakJobs } = await openBusyDay();
+      breakJobs("ไฟล์สำรอง", "รายงานเทียบอีเมล");
+      await bot.ready();
+      await vi.waitFor(() =>
+        expect(lines.join("\n")).toContain(
+          "ส่งไฟล์สำรองและรายงานเทียบอีเมลไม่สำเร็จ",
+        ),
+      );
+      await bot.stop(0);
+      expect(done).toEqual(["สรุป", "คำเตือนรายการประจำ"]);
+      expect(lines.filter((l) => l.includes("ส่งไม่ได้"))).toHaveLength(2);
+    });
+    it("ปิดบอทกลางรอบ ไม่เริ่มงานถัดไป", async () => {
+      const { bot, done, whenSending } = await openBusyDay();
+      whenSending(() => void bot.stop(0));
+      await bot.ready();
+      await vi.waitFor(() => expect(bot.close).toHaveBeenCalled());
+      await bot.stop(0);
+      expect(done).toEqual(["สรุป"]);
+    });
   });
   it("ไม่ได้ตั้งห้องสรุป บอทยังทำงาน และบอกวิธีเปิดใช้", async () => {
     const bot = open();

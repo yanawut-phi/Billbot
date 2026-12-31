@@ -22,7 +22,7 @@ function weekOf(date: Date): string {
 
 /**
  * ส่งไฟล์สำรองสัปดาห์ละครั้ง เริ่มวันจันทร์ ถ้าบอทปิดอยู่จะส่งเมื่อเรียกครั้งถัดไป
- * blocked คือเหตุผลที่แนบไฟล์ในห้องนี้ไม่ได้ จะเตือนแทนสัปดาห์ละครั้ง
+ * blocked ตอบเหตุผลที่แนบไฟล์ในห้องนี้ไม่ได้ จะเตือนแทนสัปดาห์ละครั้ง ถามเฉพาะรอบที่ต้องส่งไฟล์
  */
 export async function sendWeeklyBackup(
   db: Db,
@@ -33,7 +33,11 @@ export async function sendWeeklyBackup(
     now = new Date(),
     blocked,
     maxBytes = MAX_BYTES,
-  }: { now?: Date; blocked?: string; maxBytes?: number } = {},
+  }: {
+    now?: Date;
+    blocked?: () => Promise<string | undefined>;
+    maxBytes?: number;
+  } = {},
 ): Promise<void> {
   const week = weekOf(now);
   const rows = await db
@@ -49,7 +53,8 @@ export async function sendWeeklyBackup(
     await send({ content: `ยังไม่ได้ส่งไฟล์สำรองของสัปดาห์นี้ ${reason}` });
     await setState(db, WARNED, week);
   };
-  if (blocked) return warn(blocked);
+  const reason = await blocked?.();
+  if (reason) return warn(reason);
 
   const backup = await readBackup(db);
   const file = Buffer.from(JSON.stringify(backup));

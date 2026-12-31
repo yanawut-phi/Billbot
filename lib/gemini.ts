@@ -62,3 +62,30 @@ export function createGemini(options: GeminiOptions) {
     }
   };
 }
+
+/** แปลข้อผิดพลาดจาก Gemini เป็นข้อความที่ผู้ใช้แก้เองได้ */
+export function explainAiError(error: unknown): string | null {
+  if (!(error instanceof Error)) return null;
+  if (/^APIConnection|^TimeoutError$/.test(error.name))
+    return "ติดต่อ Gemini ไม่ได้หรือตอบช้าเกินไป เช็กอินเทอร์เน็ตแล้วลองใหม่";
+  if (!("status" in error)) return null;
+  const { status } = error;
+  // SDK ใส่รายละเอียดจาก Google ไว้ใน body ส่วน message มีแค่รหัสสถานะ
+  const detail = "body" in error ? String(error.body) : error.message;
+  // Google ตอบ 400 เมื่อคีย์ผิด ไม่ใช่ 401
+  if (
+    status === 401 ||
+    status === 403 ||
+    (status === 400 && /api.?key/i.test(detail))
+  )
+    return "GEMINI_API_KEY ไม่ถูกต้อง ตรวจในไฟล์ .env";
+  if (status === 400 && /image/i.test(detail))
+    return "Gemini เปิดรูปนี้ไม่ได้ ไฟล์อาจเสีย ลองส่งเป็นภาพหน้าจอแทน";
+  if (status === 404)
+    return "ไม่พบโมเดลที่ตั้งไว้ใน SLIP_MODEL ตรวจในไฟล์ .env";
+  if (status === 429)
+    return "ใช้โควตาฟรีของ Gemini ครบแล้ว รอสักครู่แล้วลองใหม่ ถ้ายังไม่ได้แปลว่าครบของวันนี้ ให้ลองอีกทีพรุ่งนี้";
+  if (typeof status === "number" && status >= 500)
+    return "Gemini ขัดข้องชั่วคราว รอสักครู่แล้วลองใหม่";
+  return null;
+}

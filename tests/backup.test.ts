@@ -13,6 +13,7 @@ import type { Db } from "../lib/db/client";
 import * as schema from "../lib/db/schema";
 import { loadOverview } from "../lib/overview";
 import { saveRecurring } from "../lib/recurring";
+import { watchMail } from "../lib/mail/store";
 import { ingestSlip } from "../lib/slips/ingest";
 import type { SlipData } from "../lib/slips/read";
 import { saveManual } from "../lib/transactions";
@@ -39,6 +40,7 @@ const send = (db: Db, attachmentId: string, data: Partial<SlipData> = {}) =>
     ownerNames: ["สมชาย จริงใจ"],
   });
 
+const MAIL = { mailId: "18f0c2a9b7d3e415", messageId: "700" };
 /** ข้อมูลครบทุกตาราง รวมรูปที่ไม่ใช่สลิปและการล็อกอินที่พลาด */
 async function fill(db: Db) {
   await send(db, "a1");
@@ -59,6 +61,18 @@ async function fill(db: Db) {
   await db
     .insert(schema.botState)
     .values({ key: "last_message_id", value: "123456789012345678" });
+  await watchMail(db, MAIL, {
+    kind: "transaction",
+    direction: "out",
+    bank: "ไทยพาณิชย์",
+    amountSatang: 60_00,
+    occurredAt: NOW,
+    timeGuessed: false,
+    ownAccount: "1234",
+    counterparty: { account: "4321", name: null, bank: "กสิกรไทย" },
+    reference: null,
+    category: "อาหาร",
+  });
   await db.insert(schema.loginFailures).values({ ipHash: "hash-ของ-ip" });
 }
 const file = async (db: Db) => JSON.stringify(await readBackup(db));
@@ -76,6 +90,7 @@ const EMPTY = {
   botState: [],
   budgets: [],
   recurring: [],
+  bankMails: [],
 };
 
 describe("สำรองแล้วกู้คืน", () => {
@@ -89,6 +104,7 @@ describe("สำรองแล้วกู้คืน", () => {
     expect(restored.processedAttachments).toHaveLength(2);
     expect(restored.budgets).toHaveLength(1);
     expect(restored.recurring).toHaveLength(1);
+    expect(restored.bankMails).toHaveLength(1);
     expect(await loadOverview(target, "2026-12")).toEqual(
       await loadOverview(source, "2026-12"),
     );
@@ -120,23 +136,29 @@ describe("สำรองแล้วกู้คืน", () => {
     await restoreBackup(target, { ...EMPTY, version: 1, transactions });
     expect((await readBackup(target)).transactions).toHaveLength(6000);
   });
-  it("ไฟล์จากรุ่นที่ยังไม่มีรายการประจำ ยังกู้คืนได้", async () => {
+  it("ไฟล์จากรุ่นที่ยังไม่มีรายการประจำและอีเมลธนาคาร ยังกู้คืนได้", async () => {
     await fill(source);
-    const { recurring: _, ...old } = JSON.parse(await file(source));
+    const {
+      recurring: _,
+      bankMails: __,
+      ...old
+    } = JSON.parse(await file(source));
     const backup = parseBackup(JSON.stringify(old))!;
     expect(await restoreBackup(target, backup)).toBe(true);
     const restored = await readBackup(target);
     expect(restored.transactions).toHaveLength(2);
     expect(restored.recurring).toEqual([]);
+    expect(restored.bankMails).toEqual([]);
   });
-  it("สำรองได้ก่อนรัน db:migrate ที่เพิ่มตารางรายการประจำ", async () => {
+  it("สำรองได้ก่อนรัน db:migrate ที่เพิ่มตารางใหม่", async () => {
     const old = await testDb();
-    await old.execute(sql`drop table recurring`);
+    await old.execute(sql`drop table recurring, bank_mails`);
     await send(old, "a1");
     const backup = await readBackup(old);
     expect(backup.transactions).toHaveLength(1);
     expect(backup.budgets).toEqual([]);
     expect(backup.recurring).toEqual([]);
+    expect(backup.bankMails).toEqual([]);
   });
   it("ไม่เก็บข้อมูลการล็อกอิน", async () => {
     await fill(source);
@@ -164,6 +186,7 @@ describe("ไม่เขียนทับและไม่เขียนค�
       "รายการประจำ",
       (db) => saveRecurring(db, { name: "x", day: 1, amountSatang: 1 }, NOW),
     ],
+    ["อีเมลที่อ่านแล้ว", (db) => watchMail(db, MAIL, null)],
   ])("ปลายทางมี%sอยู่แล้ว ไม่แตะอะไรเลย", async (_, add) => {
     await fill(source);
     await add(target);

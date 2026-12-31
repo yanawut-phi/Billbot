@@ -1,8 +1,9 @@
 // ลองอ่านสลิปหนึ่งใบโดยไม่บันทึก: npm run slip:test -- samples/slip.jpg
 import { readFile } from "node:fs/promises";
+import { explainAiError } from "../lib/gemini";
 import { sniffImage } from "../lib/slips/image";
 import { withQr } from "../lib/slips/qr";
-import { createSlipReader, explainAiError } from "../lib/slips/read";
+import { createSlipReader } from "../lib/slips/read";
 
 const path = process.argv[2];
 const apiKey = process.env.GEMINI_API_KEY;

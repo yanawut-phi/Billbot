@@ -43,6 +43,19 @@ const SIGN: Record<TxType, string> = {
 /** maskedLink กันข้อความบนสลิปกลายเป็นลิงก์ที่ซ่อนปลายทาง */
 export const plain = (text: string) =>
   escapeMarkdown(text, { maskedLink: true });
+/** รวมเป็นรายการเท่าที่ Discord รับได้ (คำอธิบายยาวไม่เกิน 4,096 ตัว) ที่เหลือบอกเป็นจำนวน */
+export function fitLines(all: string[], unit: string): string {
+  const lines: string[] = [];
+  let length = 0;
+  for (const text of all) {
+    length += text.length + 1;
+    if (length > 3800) break;
+    lines.push(text);
+  }
+  const hidden = all.length - lines.length;
+  if (hidden) lines.push(`และอีก ${hidden} ${unit}`);
+  return lines.join("\n");
+}
 const party = (name: string | null, bank: string | null) =>
   plain([name ?? "ไม่ทราบชื่อ", bank].filter(Boolean).join(" · ")).slice(
     0,
@@ -144,6 +157,13 @@ export function txMessage(tx: Transaction, heading?: string) {
     components,
   };
 }
+
+/** แทนข้อความของรายการที่ไม่มีแล้ว */
+export const GONE = {
+  content: "รายการนี้ถูกลบไปแล้ว",
+  embeds: [],
+  components: [],
+};
 
 export const confirmDelete = (id: string) => [
   row(

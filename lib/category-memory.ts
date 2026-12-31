@@ -1,8 +1,7 @@
-import { eq } from "drizzle-orm";
 import { isExpenseCategory, type Category } from "./categories";
 import type { Db } from "./db/client";
-import { botState, type Transaction } from "./db/schema";
-import { setState } from "./state";
+import type { Transaction } from "./db/schema";
+import { getState, setState } from "./state";
 import { composeThai } from "./text";
 
 /** AI เว้นวรรคและใช้ตัวพิมพ์ไม่เหมือนกันทุกครั้ง จึงเทียบเฉพาะตัวอักษร */
@@ -31,6 +30,6 @@ export async function recallCategory(
 ): Promise<Category | null> {
   const key = keyOf(receiver);
   if (!key) return null;
-  const [row] = await db.select().from(botState).where(eq(botState.key, key));
-  return row && isExpenseCategory(row.value) ? row.value : null;
+  const category = await getState(db, key);
+  return category && isExpenseCategory(category) ? category : null;
 }

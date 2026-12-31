@@ -5,17 +5,14 @@ import {
   type MessageCreateOptions,
 } from "discord.js";
 import type { Db } from "../lib/db/client";
+import { explainAiError } from "../lib/gemini";
 import { MAX_IMAGE_BYTES, sniffImage } from "../lib/slips/image";
 import {
   ingestSlip,
   SlipUnreadableError,
   type IngestResult,
 } from "../lib/slips/ingest";
-import {
-  explainAiError,
-  type SlipImage,
-  type SlipReader,
-} from "../lib/slips/read";
+import type { SlipImage, SlipReader } from "../lib/slips/read";
 import type { Config } from "./config";
 import { retryRow, txMessage } from "./ui";
 

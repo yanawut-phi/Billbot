@@ -1,8 +1,8 @@
 // ลองให้ Gemini จริงอ่านอีเมลสมมติทุกฉบับ แล้วเทียบกับคำตอบที่ถูก ไม่บันทึกอะไร: npm run mail:test
 import { isDeepStrictEqual } from "node:util";
+import { explainAiError } from "../lib/gemini";
 import { interpretMail, type MailReading } from "../lib/mail/check";
 import { createMailReader, type MailData } from "../lib/mail/read";
-import { explainAiError } from "../lib/slips/read";
 import * as mails from "../tests/mails";
 
 const apiKey = process.env.GEMINI_API_KEY;

@@ -1,9 +1,12 @@
 import {
+  OverwriteType,
   PermissionFlagsBits,
   type Client,
   type GuildTextBasedChannel,
+  type Role,
 } from "discord.js";
 import type { Config } from "./config";
+import { plain } from "./ui";
 
 export const TO_POST = {
   "View Channel": PermissionFlagsBits.ViewChannel,
@@ -19,7 +22,10 @@ export const TO_READ_SLIPS = {
 /** ห้องที่บอทใช้ และสิทธิ์ของบอทในห้องนั้น */
 export function createRooms(
   client: Client,
-  config: Pick<Config, "guildId" | "channelId" | "summaryChannelId">,
+  config: Pick<
+    Config,
+    "ownerId" | "guildId" | "channelId" | "summaryChannelId"
+  >,
 ) {
   async function room(
     id: string,
@@ -44,12 +50,46 @@ export function createRooms(
       ? room(config.summaryChannelId, "DISCORD_SUMMARY_CHANNEL_ID")
       : slipChannel();
 
-  /** คนอื่นในเซิร์ฟเวอร์เห็นห้องนี้ ไม่นับเซิร์ฟเวอร์ที่มีแค่เจ้าของกับบอท */
-  const isPublic = (channel: GuildTextBasedChannel) =>
-    channel.guild.memberCount > 2 &&
-    !!channel
-      .permissionsFor(channel.guild.roles.everyone)
-      ?.has(PermissionFlagsBits.ViewChannel);
+  const canView = (channel: GuildTextBasedChannel, role: Role) =>
+    !!channel.permissionsFor(role)?.has(PermissionFlagsBits.ViewChannel);
+
+  /**
+   * ใครเห็นห้องนี้นอกจากเจ้าของกับบอท คืน null เมื่อไม่มี ถ้าไม่แน่ใจถือว่ามี
+   * ถามจำนวนคนจาก Discord ใหม่ทุกครั้ง เพราะบอทไม่ได้รับแจ้งเมื่อมีคนเข้าเซิร์ฟเวอร์หรือได้ role
+   */
+  async function outsiders(
+    channel: GuildTextBasedChannel,
+  ): Promise<string | null> {
+    const { guild } = channel;
+    if (guild.ownerId !== config.ownerId) return "เจ้าของเซิร์ฟเวอร์";
+    const { approximateMemberCount } = await guild.fetch();
+    if (Math.max(guild.memberCount, approximateMemberCount ?? 0) <= 2)
+      return null;
+    if (canView(channel, guild.roles.everyone)) return "ทุกคนในเซิร์ฟเวอร์";
+
+    const known = [config.ownerId, client.user!.id];
+    const parent = channel.isThread() ? channel.parent : channel;
+    const added = parent?.permissionOverwrites.cache.some(
+      ({ id, type, allow }) =>
+        type === OverwriteType.Member &&
+        !known.includes(id) &&
+        allow.has(PermissionFlagsBits.ViewChannel),
+    );
+    if (added) return "คนที่เพิ่มไว้ในห้อง";
+
+    const roles = guild.roles.cache.filter((role) => canView(channel, role));
+    if (!roles.size) return null;
+    const [holders, ...members] = await Promise.all([
+      guild.roles.fetchMemberCounts(),
+      ...known.map((user) => guild.members.fetch({ user, force: true })),
+    ]);
+    const open = roles.find(
+      ({ id }) =>
+        (holders.get(id) ?? Infinity) >
+        members.filter((member) => member.roles.cache.has(id)).length,
+    );
+    return open ? `คนใน role ${plain(open.name)}` : null;
+  }
 
   function checkPermissions(
     channel: GuildTextBasedChannel,
@@ -63,7 +103,10 @@ export function createRooms(
       throw new Error(
         `บอทขาดสิทธิ์ในห้อง #${channel.name}: ${missing.join(", ")}`,
       );
-    if (isPublic(channel)) {
+    if (
+      channel.guild.memberCount > 2 &&
+      canView(channel, channel.guild.roles.everyone)
+    ) {
       console.warn(
         `คำเตือน: ทุกคนในเซิร์ฟเวอร์เห็นห้อง #${channel.name} รวมถึงข้อมูลการเงินในห้อง ควรตั้งเป็นห้องส่วนตัว`,
       );
@@ -72,6 +115,12 @@ export function createRooms(
   const canAttach = (channel: GuildTextBasedChannel) =>
     channel.permissionsFor(client.user!)?.has(PermissionFlagsBits.AttachFiles);
 
-  return { slipChannel, summaryChannel, checkPermissions, canAttach, isPublic };
+  return {
+    slipChannel,
+    summaryChannel,
+    checkPermissions,
+    canAttach,
+    outsiders,
+  };
 }
 export type Rooms = ReturnType<typeof createRooms>;

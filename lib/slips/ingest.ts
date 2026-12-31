@@ -10,7 +10,7 @@ import {
 } from "../db/schema";
 import { parseBaht } from "../money";
 import { cleanText } from "../text";
-import { setState } from "../state";
+import { getState, setState } from "../state";
 import { getTransaction, isManual, NOTE_MAX } from "../transactions";
 import { SAVINGS } from "../categories";
 import { recallCategory } from "../category-memory";
@@ -136,8 +136,8 @@ async function claimQr(
     .onConflictDoNothing()
     .returning();
   if (claimed.length) return undefined;
-  const [row] = await db.select().from(botState).where(eq(botState.key, key));
-  const tx = row && (await getTransaction(db, row.value));
+  const owner = await getState(db, key);
+  const tx = owner ? await getTransaction(db, owner) : undefined;
   if (!tx) await setState(db, key, txId);
   return tx;
 }

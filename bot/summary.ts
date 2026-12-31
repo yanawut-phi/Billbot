@@ -1,9 +1,7 @@
 import { EmbedBuilder } from "discord.js";
-import { eq } from "drizzle-orm";
 import { loadBudgets, type BudgetStatus } from "../lib/budgets";
 import { dayKey } from "../lib/dates";
 import type { Db } from "../lib/db/client";
-import { botState } from "../lib/db/schema";
 import { describeError } from "../lib/errors";
 import { formatBaht } from "../lib/money";
 import { loadOverview, percentChange, type Overview } from "../lib/overview";
@@ -15,7 +13,7 @@ import {
 } from "../lib/periods";
 import { budgetLines, budgetTitle } from "./budget";
 import { drawBars, type DrawBars } from "./chart";
-import { setState } from "../lib/state";
+import { getState, setState } from "../lib/state";
 
 /** ช่วงล่าสุดที่ส่งสรุปไปแล้ว */
 const LAST = "last_summary";
@@ -168,8 +166,8 @@ export async function sendSummaries(
   draw: DrawBars | null = drawBars,
 ): Promise<void> {
   const today = dayKey(now);
-  const [last] = await db.select().from(botState).where(eq(botState.key, LAST));
-  for (const key of finishedSince(last?.value ?? null, today)) {
+  const last = await getState(db, LAST);
+  for (const key of finishedSince(last, today)) {
     // งบเป็นรายเดือน จึงไม่มีในสรุปรายปี
     const budgets = unitOf(key) === "year" ? [] : await loadBudgets(db, key);
     const overview = await loadOverview(db, key, today);

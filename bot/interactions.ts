@@ -1,42 +1,33 @@
 import {
-  AttachmentBuilder,
   DiscordAPIError,
   MessageFlags,
   RESTJSONErrorCodes,
+  type AttachmentBuilder,
   type ButtonInteraction,
   type ChatInputCommandInteraction,
   type GuildTextBasedChannel,
   type Interaction,
   type ModalSubmitInteraction,
 } from "discord.js";
-import {
-  isCategory,
-  isTxType,
-  reconcile,
-  SAVINGS,
-  WITHDRAWAL,
-} from "../lib/categories";
-import { rememberCategory } from "../lib/category-memory";
-import { parseDateInput } from "../lib/dates";
+import { reconcile, SAVINGS, WITHDRAWAL } from "../lib/categories";
 import type { Db } from "../lib/db/client";
 import { isDatabaseSilent, isTableMissing } from "../lib/errors";
-import { parseBaht } from "../lib/money";
-import { cleanText } from "../lib/text";
 import {
   deleteTransaction,
   getTransaction,
-  NOTE_MAX,
   reviseTransaction,
   updateTransaction,
 } from "../lib/transactions";
 import { createBudgetCommand } from "./budget";
 import type { Config } from "./config";
 import { parseCustomId } from "./custom-id";
+import { saveEdit } from "./edit";
 import { createManualCommands } from "./manual";
 import type { SerialQueue } from "./queue";
 import { createRecurringCommand, recordRecurring } from "./recurring";
+import { createSlipCommand } from "./slip-command";
 import type { Reply, SlipFlow } from "./slip-flow";
-import { confirmDelete, editModal, plain, txMessage } from "./ui";
+import { confirmDelete, editModal, GONE, txMessage } from "./ui";
 
 export type InteractionDeps = {
   db: Db;
@@ -46,8 +37,6 @@ export type InteractionDeps = {
   slipChannel: () => Promise<Pick<GuildTextBasedChannel, "send" | "messages">>;
   logError: (error: unknown) => void;
 };
-
-const GONE = { content: "รายการนี้ถูกลบไปแล้ว", embeds: [], components: [] };
 
 function explain(error: unknown): string {
   if (isDatabaseSilent(error))
@@ -71,6 +60,13 @@ export function createInteractions(deps: InteractionDeps, flow: SlipFlow) {
       logError(error);
       return (await deps.slipChannel()).send(body);
     });
+  const slipCommand = createSlipCommand({
+    db,
+    queue,
+    flow,
+    deliver,
+    logError,
+  });
   const manualCommand = createManualCommands(db, deliver, logError);
   const budgetCommand = createBudgetCommand(db);
   const recurringCommand = createRecurringCommand(
@@ -94,51 +90,6 @@ export function createInteractions(deps: InteractionDeps, flow: SlipFlow) {
     else if (interaction.commandName === "recurring")
       await recurringCommand(interaction);
     else await manualCommand(interaction);
-  }
-
-  async function slipCommand(
-    interaction: ChatInputCommandInteraction,
-  ): Promise<void> {
-    const attachment = interaction.options.getAttachment("image", true);
-    const note = interaction.options.getString("note");
-    await interaction.deferReply();
-    await queue.add(async () => {
-      let body: Reply & { files?: AttachmentBuilder[] };
-      let savedId: string | undefined;
-      try {
-        const image = await flow.load(attachment);
-        const result = await flow.ingest(
-          attachment,
-          image,
-          interaction.createdAt,
-          null,
-          note,
-        );
-        body = flow.resultMessage(result);
-        if (result.kind === "saved") {
-          savedId = result.tx.id;
-          // รูปจากคำสั่ง / ไม่แสดงในห้อง จึงแนบกลับไปเพื่อให้เปิดดูจากเว็บได้
-          body.files = [
-            new AttachmentBuilder(image.data, {
-              name: `slip.${image.mediaType.split("/")[1]}`,
-            }),
-          ];
-        }
-      } catch (error) {
-        body = {
-          content: `${flow.explain(error)}\nส่งคำสั่ง /slip ใหม่เพื่อลองอีกครั้ง`,
-        };
-      }
-      try {
-        const reply = await deliver(interaction, body);
-        if (savedId)
-          await updateTransaction(db, savedId, { messageUrl: reply.url });
-      } catch (error) {
-        // บันทึกแล้ว ถ้าตอบหรือใส่ลิงก์สลิปไม่ได้ ห้ามบอกว่าไม่สำเร็จ เพราะจะทำให้ส่งซ้ำ
-        if (!savedId) throw error;
-        logError(error);
-      }
-    });
   }
 
   async function onRetry(
@@ -248,53 +199,7 @@ export function createInteractions(deps: InteractionDeps, flow: SlipFlow) {
     const action = parseCustomId(interaction.customId);
     if (action?.kind !== "save")
       throw new Error(`ไม่รู้จักหน้าต่าง ${interaction.customId}`);
-    const fields = interaction.fields;
-    const reject = (problem: string) =>
-      interaction.reply({
-        content: `${problem} (ยังไม่ได้แก้ไข)`,
-        flags: MessageFlags.Ephemeral,
-      });
-
-    const type = fields.getStringSelectValues("type")[0] ?? "";
-    const category = fields.getStringSelectValues("category")[0] ?? "";
-    if (!isTxType(type) || !isCategory(category))
-      return void (await reject("ประเภทหรือหมวดหมู่ไม่ถูกต้อง"));
-    const amountSatang = parseBaht(fields.getTextInputValue("amount"));
-    if (amountSatang === null)
-      return void (await reject(
-        "จำนวนเงินไม่ถูกต้อง ใส่เป็นตัวเลข เช่น 1,250.50",
-      ));
-    const occurredAt = parseDateInput(fields.getTextInputValue("date"));
-    if (!occurredAt)
-      return void (await reject(
-        "วันเวลาไม่ถูกต้องหรือเป็นวันในอนาคต ใส่แบบ 30/12/2569 14:05",
-      ));
-
-    await interaction.deferUpdate();
-    const note = cleanText(fields.getTextInputValue("note"), NOTE_MAX);
-    // แก้และจำใน transaction เดียวกัน ถ้าจำไม่สำเร็จ กดบันทึกซ้ำจะยังเห็นว่าหมวดเปลี่ยน
-    const { tx, learned } = await db.transaction(async (t) => {
-      let picked = false;
-      const tx = await reviseTransaction(t, action.txId, (current) => {
-        picked = category !== current.category;
-        return {
-          ...reconcile({ type, category }, current),
-          amountSatang,
-          occurredAt,
-          note,
-        };
-      });
-      return { tx, learned: !!tx && picked && (await rememberCategory(t, tx)) };
-    });
-    if (!tx) return void (await interaction.editReply(GONE));
-    await interaction.editReply(
-      txMessage(
-        tx,
-        learned
-          ? `จำแล้ว ครั้งหน้าที่จ่ายให้ ${plain(tx.receiverName!)} จะใช้หมวด${tx.category}`
-          : undefined,
-      ),
-    );
+    await saveEdit(db, interaction, action.txId);
   }
 
   async function route(interaction: Interaction): Promise<void> {

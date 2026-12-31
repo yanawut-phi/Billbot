@@ -225,6 +225,16 @@ describe("วันเวลาต้องตรงกับอีเมล", (
       await interpret(scbIn, { year: 2023 }, printed("30 ธ.ค. 23:05")),
     ).toMatchObject({ occurredAt: receivedAt, timeGuessed: true });
   });
+  it.each([2469, 1999, 1026, 100])(
+    "ปี %i เก่าเกินจะเป็นรายการจริง ใช้เวลาที่ได้รับ แม้พิมพ์ในอีเมล",
+    async (year) => {
+      const mail = printed(`30/12/${String(year).padStart(4, "0")} 09:05`);
+      expect(await interpret(scbIn, { year }, mail)).toMatchObject({
+        occurredAt: receivedAt,
+        timeGuessed: true,
+      });
+    },
+  );
   it("วันเดียวกันสองปี เชื่อปีที่ AI เลือก", async () => {
     const mail = printed("30 ธ.ค. 2569 - 09:05 สมัครเมื่อ 30 ธ.ค. 2568");
     expect(await interpret(scbIn, {}, mail)).toMatchObject({

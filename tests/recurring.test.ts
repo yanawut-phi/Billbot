@@ -111,6 +111,15 @@ describe("เตือนรายการประจำที่ยังไ�
     expect(text).not.toContain("จ่าย 60\n");
     expect(text).not.toMatch(/(?<!\d)60\.00/);
   });
+  it("ตัดชื่อยาวโดยไม่ทำให้อีโมจิขาดครึ่ง", async () => {
+    await every("ค่าเน็ต", 5, 599);
+    const tx = await pay("2026-12-04", 599, "อื่นๆ");
+    const note = `${"ก".repeat(79)}😀`;
+    await updateTransaction(db, tx.id, { note: `${note}ท้าย` });
+    const { text } = (await remind("2026-12-06"))[0]!;
+    expect(text.isWellFormed()).toBe(true);
+    expect(text).toContain(`${note} 599.00`);
+  });
   it("เงินเดือนดูจากรายรับ ไม่ใช่รายจ่าย", async () => {
     await every("เงินเดือน", 25, 28000, SALARY);
     await pay("2026-12-25", 28000, "อื่นๆ", "expense");
