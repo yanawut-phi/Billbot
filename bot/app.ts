@@ -1,25 +1,22 @@
 import { randomUUID } from "node:crypto";
 import {
   Events,
-  PermissionFlagsBits,
   SlashCommandBuilder,
   type Client,
-  type GuildTextBasedChannel,
   type Message,
 } from "discord.js";
-import { dayKey } from "../lib/dates";
 import type { Db } from "../lib/db/client";
 import { describeError } from "../lib/errors";
 import type { SlipReader } from "../lib/slips/read";
 import { NOTE_MAX } from "../lib/transactions";
 import { budgetCommandDefinition, sendBudgetAlerts } from "./budget";
-import { drawBars } from "./chart";
 import type { Config } from "./config";
 import { createHandlers } from "./handlers";
 import { Inbox, PAGE_SIZE, Retrier } from "./inbox";
 import { manualCommandDefinitions } from "./manual";
 import { SerialQueue } from "./queue";
-import { sendSummaries } from "./summary";
+import { createRooms, TO_READ_SLIPS } from "./rooms";
+import { createSummaryClock } from "./summary-clock";
 
 export type BotDeps = {
   client: Client;
@@ -59,17 +56,6 @@ const slipCommandDefinition = new SlashCommandBuilder()
     o.setName("note").setDescription("โน้ตเพิ่มเติม").setMaxLength(NOTE_MAX),
   );
 
-const TO_POST = {
-  "View Channel": PermissionFlagsBits.ViewChannel,
-  "Send Messages": PermissionFlagsBits.SendMessages,
-  "Embed Links": PermissionFlagsBits.EmbedLinks,
-};
-const TO_READ_SLIPS = {
-  ...TO_POST,
-  "Attach Files": PermissionFlagsBits.AttachFiles,
-  "Read Message History": PermissionFlagsBits.ReadMessageHistory,
-};
-
 export function createBot({
   client,
   config,
@@ -80,23 +66,8 @@ export function createBot({
 }: BotDeps) {
   const queue = new SerialQueue();
 
-  async function room(
-    id: string,
-    setting: string,
-  ): Promise<GuildTextBasedChannel> {
-    const channel = await client.channels.fetch(id);
-    if (
-      !channel?.isTextBased() ||
-      channel.isDMBased() ||
-      channel.guildId !== config.guildId
-    ) {
-      throw new Error(
-        `${setting} ต้องเป็นห้องข้อความในเซิร์ฟเวอร์ DISCORD_GUILD_ID`,
-      );
-    }
-    return channel;
-  }
-  const slipChannel = () => room(config.channelId, "DISCORD_CHANNEL_ID");
+  const rooms = createRooms(client, config);
+  const { slipChannel } = rooms;
 
   const { processMessage, onInteraction } = createHandlers({
     db,
@@ -147,71 +118,25 @@ export function createBot({
 
   // ---------- เตือนงบ ----------
 
-  const summaryChannel = () =>
-    config.summaryChannelId
-      ? room(config.summaryChannelId, "DISCORD_SUMMARY_CHANNEL_ID")
-      : slipChannel();
-
   /** เรียกจากในคิวเท่านั้น จะได้ไม่เตือนซ้อนกัน ถ้าพลาดจะเตือนใหม่เมื่อมีรายการถัดไป */
   async function checkBudgets(): Promise<void> {
     if (stopping) return;
     await sendBudgetAlerts(db, async (body) =>
-      (await summaryChannel()).send(body),
+      (await rooms.summaryChannel()).send(body),
     ).catch(logError);
   }
 
-  // ---------- ส่งสรุปเมื่อครบวัน เดือน และปี ----------
+  // ---------- ส่งสรุป ----------
 
-  let summaryDay = "";
-  let summaryClock: NodeJS.Timeout | undefined;
-  const summaryRetrier = new Retrier(
-    () =>
-      queue.add(async () => {
-        // อ่านสลิปที่ค้างก่อน ยอดจะได้ครบ และถ้ามีบอทอีกตัวมาแทนแล้วจะได้หยุดโดยไม่ส่งซ้ำ
-        await inbox.sync();
-        if (stopping || !config.summaryChannelId) return;
-        const channel = await summaryChannel();
-        checkPermissions(channel, TO_POST);
-        const canAttach = channel
-          .permissionsFor(client.user!)
-          ?.has(PermissionFlagsBits.AttachFiles);
-        if (!canAttach)
-          console.warn(
-            `ส่งสรุปแบบไม่มีกราฟ เพราะบอทขาดสิทธิ์ Attach Files ในห้อง #${channel.name}`,
-          );
-        await sendSummaries(
-          db,
-          (body) => channel.send(body),
-          new Date(),
-          canAttach ? drawBars : null,
-        );
-      }),
-    (error, delay) => {
-      if (stopping) return;
-      logError(error);
-      console.error(
-        `ส่งสรุปไม่สำเร็จ จะลองใหม่ใน ${Math.round(delay / 1000)} วินาที`,
-      );
-    },
-  );
-
-  function startSummaries(): void {
-    if (!config.summaryChannelId) {
-      console.log(
-        "ยังไม่ส่งสรุป เพราะไม่ได้ใส่ DISCORD_SUMMARY_CHANNEL_ID ใน .env",
-      );
-      return;
-    }
-    const check = () => {
-      const today = dayKey(new Date());
-      if (stopping || today === summaryDay) return;
-      summaryDay = today;
-      void summaryRetrier.run();
-    };
-    // ดูนาฬิกาทุกนาทีแทนการตั้งปลุกครั้งเดียว เพราะคอมอาจหลับข้ามเที่ยงคืน
-    summaryClock = setInterval(check, 60_000);
-    check();
-  }
+  const summaryClock = createSummaryClock({
+    db,
+    queue,
+    rooms,
+    enabled: !!config.summaryChannelId,
+    readPending: () => inbox.sync(),
+    isStopping: () => !!stopping,
+    logError,
+  });
 
   // ---------- เริ่มและหยุด ----------
 
@@ -222,12 +147,11 @@ export function createBot({
     stopping ??= (async () => {
       proc.exitCode = code;
       inbox.stop();
-      clearInterval(summaryClock);
+      summaryClock.stop();
       retrier.cancel();
-      summaryRetrier.cancel();
       await waitAtMost(15_000, queue.idle());
       retrier.cancel();
-      summaryRetrier.cancel();
+      summaryClock.stop();
       const disconnect = async () => {
         await client.destroy().catch(logError);
         await close().catch(logError);
@@ -246,36 +170,12 @@ export function createBot({
     void stop(0);
   }
 
-  function checkPermissions(
-    channel: GuildTextBasedChannel,
-    needed: Record<string, bigint>,
-  ): void {
-    const mine = channel.permissionsFor(client.user!);
-    const missing = Object.entries(needed)
-      .filter(([, flag]) => !mine?.has(flag))
-      .map(([name]) => name);
-    if (missing.length)
-      throw new Error(
-        `บอทขาดสิทธิ์ในห้อง #${channel.name}: ${missing.join(", ")}`,
-      );
-    if (
-      channel.guild.memberCount > 2 &&
-      channel
-        .permissionsFor(channel.guild.roles.everyone)
-        ?.has(PermissionFlagsBits.ViewChannel)
-    ) {
-      console.warn(
-        `คำเตือน: ทุกคนในเซิร์ฟเวอร์เห็นห้อง #${channel.name} รวมถึงข้อมูลการเงินในห้อง ควรตั้งเป็นห้องส่วนตัว`,
-      );
-    }
-  }
-
   /** ต่อ Discord และเริ่มรับงาน */
   async function start(): Promise<void> {
     client.once(Events.ClientReady, async (ready) => {
       try {
         const channel = await slipChannel();
-        checkPermissions(channel, TO_READ_SLIPS);
+        rooms.checkPermissions(channel, TO_READ_SLIPS);
         await ready.application.commands.set(
           [
             slipCommandDefinition,
@@ -310,7 +210,7 @@ export function createBot({
       client.on(Events.ShardReady, () => void sync());
       client.on(Events.ShardResume, () => void sync());
       await sync();
-      startSummaries();
+      summaryClock.start();
     });
 
     client.on(Events.Error, logError);

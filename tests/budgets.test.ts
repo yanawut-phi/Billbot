@@ -92,6 +92,14 @@ describe("ยอดที่ใช้ไปในงบ", () => {
     const [food] = await loadBudgets(db, "2026-12-15");
     expect(food!.spent).toBe(300_00);
   });
+  it("เปอร์เซ็นต์ปัดลงจากจำนวนเต็ม ไม่เพี้ยนเพราะทศนิยม", async () => {
+    await limit("อาหาร", 4000);
+    await spend(1160);
+    expect(budgetLines(await loadBudgets(db, "2026-12"))).toContain("(29%)");
+    // เหลืออีก 1 สตางค์ ต้องไม่ขึ้น 100%
+    await spend(2839.99);
+    expect(budgetLines(await loadBudgets(db, "2026-12"))).toContain("(99%)");
+  });
   it("ตั้งใหม่ทับของเดิม และยกเลิกได้", async () => {
     await limit("อาหาร", 1000);
     await limit("อาหาร", 2000);

@@ -326,6 +326,37 @@ describe("ระบบภายนอกล่ม", () => {
     expect(logError).toHaveBeenCalledTimes(1);
     expect(await listTransactions(db, {})).toHaveLength(1);
   });
+  it("/slip บันทึกแล้วแต่ตอบไม่ได้เลย ไม่บอกว่าไม่สำเร็จ เพราะจะทำให้ส่งซ้ำ", async () => {
+    const { onInteraction, channel, logError } = setup();
+    channel.send.mockRejectedValue(discordError(500));
+    const i = interaction("slip", {
+      editReply: vi.fn().mockRejectedValue(discordError(500)),
+    });
+    await onInteraction(i);
+    expect(await listTransactions(db, {})).toHaveLength(1);
+    expect(i.followUp).not.toHaveBeenCalled();
+    // ตอบคำสั่งไม่ได้หนึ่งครั้ง และส่งลงห้องแทนก็ไม่ได้อีกหนึ่งครั้ง
+    expect(logError).toHaveBeenCalledTimes(2);
+  });
+  it("/slip อ่านไม่ได้และตอบไม่ได้ ยังพยายามบอกว่าไม่สำเร็จ", async () => {
+    const { onInteraction, channel } = setup({
+      read: async () => Promise.reject(new Error("อ่านไม่ได้")),
+    });
+    channel.send.mockRejectedValue(discordError(500));
+    const i = interaction("slip", {
+      editReply: vi.fn().mockRejectedValue(discordError(500)),
+    });
+    await onInteraction(i);
+    expect(i.followUp).toHaveBeenCalledTimes(1);
+  });
+  it("พลาดโดยไม่รู้สาเหตุ บอกให้ดู log ซึ่งมีทั้งบนคอมและบน Railway", async () => {
+    const { processMessage } = setup({
+      read: async () => Promise.reject(new Error("พังแบบไม่คาดคิด")),
+    });
+    const m = message([image("a")]);
+    await processMessage(m);
+    expect(sent(m).content).toContain("ดูสาเหตุได้ใน log ของบอท");
+  });
   it("ฐานข้อมูลล่มตอนกดปุ่ม บอกเจ้าของแทนที่จะเงียบ", async () => {
     const down = new Proxy(
       {},
@@ -484,6 +515,34 @@ describe("ปุ่มและหน้าต่างแก้ไข", () => {
       type: "transfer",
       category: "เงินออม",
     });
+  });
+  it.each(["expense", "income"])(
+    "เลือกโอนให้ตัวเองแล้วกด %s จากข้อความเก่าของใบเดียวกัน ไม่ค้างในหมวดเงินออม",
+    async (type) => {
+      const { processMessage, onInteraction, id } = await pending();
+      const again = message([image("b")]);
+      await processMessage(again);
+      expect(buttonIds(sent(again))).toContain(`type-${type}:${id}`);
+      await onInteraction(click(`type-transfer:${id}`));
+      await onInteraction(click(`type-${type}:${id}`));
+      expect(await only()).toMatchObject({ type, category: "อื่นๆ" });
+    },
+  );
+  it("กดสองปุ่มพร้อมกัน ประเภทกับหมวดยังเข้าคู่กัน", async () => {
+    const { onInteraction, id } = await pending();
+    await Promise.all(
+      ["transfer", "expense"].map((type) =>
+        onInteraction(click(`type-${type}:${id}`)),
+      ),
+    );
+    const { type, category } = (await only())!;
+    expect(category === "เงินออม").toBe(type === "transfer");
+  });
+  it("เลือกรายจ่ายแล้วหมวดที่อ่านได้จากสลิปยังอยู่", async () => {
+    const { onInteraction, id } = await pending();
+    const { category } = (await only())!;
+    await onInteraction(click(`type-expense:${id}`));
+    expect(await only()).toMatchObject({ type: "expense", category });
   });
   it("แก้ประเภทเป็นโอนให้ตัวเองโดยไม่แตะหมวด จัดเป็นเงินออม", async () => {
     const { onInteraction, id } = await pending();
@@ -750,6 +809,24 @@ describe.each(["income", "expense"])("พิมพ์เองด้วย /%s",
     ["25/12/69", "2026-12-24T17:00:00Z"],
     ["๒๕/๑๒/๒๕๖๙ 09:30", "2026-12-25T02:30:00Z"],
   ])("ระบุวันที่ %s ได้", async (date, at) => {
+    const { onInteraction } = setup();
+    await onInteraction(command({ amount: "100", date }));
+    expect((await all())[0]!.occurredAt).toEqual(new Date(at));
+  });
+  it("ไม่รับวันเวลาหลังตอนที่ส่งคำสั่ง แม้ห่างไม่ถึงวัน", async () => {
+    const { onInteraction } = setup();
+    // ส่งคำสั่งตอน 30/12/2569 15:00
+    for (const date of ["31/12/2569", "30/12/2569 15:01"]) {
+      const i = command({ amount: "100", date });
+      await onInteraction(i);
+      expect(i.reply.mock.calls[0]?.[0].content).toContain("ยังไม่ได้บันทึก");
+    }
+    expect(await all()).toEqual([]);
+  });
+  it.each([
+    ["30/12/2569", "2026-12-29T17:00:00Z"],
+    ["30/12/2569 15:00", "2026-12-30T08:00:00Z"],
+  ])("วันนี้ใส่ได้ (%s)", async (date, at) => {
     const { onInteraction } = setup();
     await onInteraction(command({ amount: "100", date }));
     expect((await all())[0]!.occurredAt).toEqual(new Date(at));

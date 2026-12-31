@@ -8,19 +8,26 @@ const SAFE_FIELDS = [
   "table_name",
 ];
 
+/** คำสั่งที่เขียนครั้งละพันแถวยาวเป็นแสนตัว ถ้าไม่ตัดจะกลบสาเหตุที่อยู่ถัดไป */
+const MAX_MESSAGE = 500;
+
 function headline(error: Error): string {
   // Drizzle ต่อค่าทุกช่องของ query ไว้ท้าย message ซึ่งรวมชื่อและยอดเงิน
   const message =
     "params" in error && "query" in error
       ? `Failed query: ${error.query}`
       : error.message;
+  const shown =
+    message.length > MAX_MESSAGE
+      ? `${message.slice(0, MAX_MESSAGE)}…`
+      : message;
   const fields = SAFE_FIELDS.flatMap((key) => {
     const value = (error as unknown as Record<string, unknown>)[key];
     return typeof value === "string" || typeof value === "number"
       ? [`${key}=${value}`]
       : [];
   });
-  return `${error.name}: ${message}${fields.length ? ` (${fields.join(", ")})` : ""}`;
+  return `${error.name}: ${shown}${fields.length ? ` (${fields.join(", ")})` : ""}`;
 }
 
 /** หารหัสในสาเหตุที่ซ้อนอยู่ด้วย เพราะ Drizzle ห่อ error ของฐานข้อมูลไว้อีกชั้น */

@@ -110,9 +110,14 @@ const COMMANDS = new Map<string, (options: Options) => Entry | string>([
   ],
 ]);
 
-/** ไม่ใส่เวลาถือเป็นต้นวัน */
-const parseDay = (text: string, near: Date) =>
-  parseDateInput(/[:.]/.test(text) ? text : `${text} 00:00`, near);
+/** ไม่ใส่เวลาถือเป็นต้นวัน ส่วนวันเวลาหลังตอนที่ส่งคำสั่งคือพิมพ์ผิด */
+function parseDay(text: string, sentAt: Date): Date | null {
+  const date = parseDateInput(
+    /[:.]/.test(text) ? text : `${text} 00:00`,
+    sentAt,
+  );
+  return date && date <= sentAt ? date : null;
+}
 
 /** เงินที่มีอยู่เดิมต้องลงก่อนรายการแรก ไม่อย่างนั้นวันก่อนหน้าจะดูเหมือนติดลบแล้วหักเงินออมไป */
 async function beforeFirst(db: Db, now: Date): Promise<Date> {
@@ -147,7 +152,7 @@ export function createManualCommands(
     const dateText = options.getString("date");
     const typedDate = dateText === null ? null : parseDay(dateText, createdAt);
     if (dateText !== null && !typedDate)
-      return reject("วันที่ไม่ถูกต้องหรือเป็นวันในอนาคต ใส่แบบ 25/12/2569");
+      return reject("วันที่ไม่ถูกต้องหรือยังมาไม่ถึง ใส่แบบ 25/12/2569");
 
     await interaction.deferReply();
     const tx = await saveManual(db, interaction.id, {

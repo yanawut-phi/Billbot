@@ -2,6 +2,7 @@ import { sql } from "drizzle-orm";
 import { beforeAll, expect, it } from "vitest";
 import type { Db } from "../lib/db/client";
 import { describeError } from "../lib/errors";
+import { transactions } from "../lib/db/schema";
 import { ingestSlip } from "../lib/slips/ingest";
 import { slip, testDb } from "./helpers";
 
@@ -36,6 +37,23 @@ it("log ของการบันทึกที่พลาดไม่มี
   expect(text).toContain("too_big");
   expect(text).toContain("23514");
   expect(text).toMatch(/\n\s+at /);
+});
+
+it("คำสั่งที่เขียนครั้งละพันแถวไม่กลบสาเหตุ", async () => {
+  const same = {
+    type: "expense" as const,
+    category: "อาหาร",
+    amountSatang: 1,
+    occurredAt: new Date(),
+    dedupeKey: "ซ้ำ",
+  };
+  const text = await db
+    .insert(transactions)
+    .values(Array.from({ length: 1000 }, () => same))
+    .then(() => "", describeError);
+  expect(text).toContain("transactions");
+  expect(text).toContain("23505");
+  expect(text.length).toBeLessThan(3000);
 });
 
 it("แสดงรหัสและสาเหตุที่ซ้อนอยู่ และไม่พังกับค่าที่ไม่ใช่ Error", () => {

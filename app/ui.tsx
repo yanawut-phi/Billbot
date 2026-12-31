@@ -1,11 +1,21 @@
 import Link from "next/link";
 import { kindLabel } from "../lib/categories";
-import { dayKey, formatDay, formatTime } from "../lib/dates";
+import { dayKey, formatDay, formatTime, thai } from "../lib/dates";
 import type { Transaction } from "../lib/db/schema";
 import { formatBaht } from "../lib/money";
+import { unitOf } from "../lib/periods";
 import { isManual } from "../lib/transactions";
 import { logout } from "./actions";
 import { Icon, Tile, transactionLook } from "./icons";
+
+/** ชื่อของช่องในกราฟ: "30" หรือ "ธ.ค." */
+export const tickOf = (key: string) =>
+  unitOf(key) === "day"
+    ? String(Number(key.slice(8)))
+    : thai({ month: "short" }).format(new Date(`${key}-15T12:00:00+07:00`));
+
+export const signed = (satang: number) =>
+  `${satang < 0 ? "−" : ""}${formatBaht(Math.abs(satang))}`;
 
 export function Header({ current }: { current: "overview" | "list" }) {
   return (

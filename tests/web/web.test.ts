@@ -74,10 +74,17 @@ beforeAll(async () => {
       occurredAt: new Date("2022-06-01T05:00:00Z"),
       dedupeKey: "manual:cash",
     },
+    // 1,160 จากงบ 4,000 ถ้าหารก่อนคูณจะได้ 28.99
+    {
+      ...past(1, "expense", 1160, "เดินทาง"),
+      occurredAt: new Date("2022-08-01T05:00:00Z"),
+      dedupeKey: "past:travel",
+    },
   ]);
   await web.db.insert(budgets).values([
     { category: "อาหาร", limitSatang: 2000_00 },
     { category: "ช้อปปิ้ง", limitSatang: 10000_00 },
+    { category: "เดินทาง", limitSatang: 4000_00 },
   ]);
 });
 afterAll(() => web?.stop());
@@ -222,6 +229,10 @@ describe("ภาพรวม", () => {
     expect(day).not.toContain("เกิน 5,000.00");
     expect((await page("/?period=2021")).html).not.toContain("งบเดือน");
     expect((await page("/")).html).not.toContain("งบที่ตั้งไว้ตอนนี้");
+  });
+  it("เปอร์เซ็นต์ของงบตรงกับใน Discord", async () => {
+    const { html } = await page("/?period=2022-08");
+    expect(html).toContain("1,160.00 จาก 4,000.00 (29%)");
   });
   it("รายการที่พิมพ์เองแสดงโน้ตเป็นชื่อ และแยกการถอนออกจากการออม", async () => {
     const { html } = await page("/transactions?period=2021-03");

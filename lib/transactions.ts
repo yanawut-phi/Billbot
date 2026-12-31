@@ -70,6 +70,30 @@ export async function updateTransaction(
   )[0];
 }
 
+/** แก้โดยอิงค่าล่าสุดในฐานข้อมูล และล็อกแถวไว้ไม่ให้งานอื่นแก้แทรกระหว่างอ่านกับเขียน */
+export async function reviseTransaction(
+  db: Db,
+  id: string,
+  patch: (current: Transaction) => TransactionPatch,
+): Promise<Transaction | undefined> {
+  if (!isUuid(id)) return undefined;
+  const target = eq(transactions.id, id);
+  return db.transaction(async (t) => {
+    const [current] = await t
+      .select()
+      .from(transactions)
+      .where(target)
+      .for("update");
+    if (!current) return undefined;
+    const [tx] = await t
+      .update(transactions)
+      .set(patch(current))
+      .where(target)
+      .returning();
+    return tx;
+  });
+}
+
 export async function deleteTransaction(db: Db, id: string): Promise<boolean> {
   if (!isUuid(id)) return false;
   return (

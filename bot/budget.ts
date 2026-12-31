@@ -5,6 +5,7 @@ import {
   type ChatInputCommandInteraction,
 } from "discord.js";
 import {
+  budgetPercent,
   LEVEL,
   loadBudgets,
   markAlerted,
@@ -43,10 +44,8 @@ export const budgetTitle = (key: string) =>
 export const budgetLines = (rows: BudgetStatus[]) =>
   rows
     .map(({ category, limit, spent }) => {
-      // ปัดลง ไม่ให้ขึ้น 100% ทั้งที่ยังเหลือ
-      const percent = Math.floor((spent / limit) * 100);
       const left = limit - spent;
-      return `${category} ${formatBaht(spent)} จาก ${formatBaht(limit)} (${percent}%) ${left < 0 ? "เกิน" : "เหลือ"} ${formatBaht(Math.abs(left))}`;
+      return `${category} ${formatBaht(spent)} จาก ${formatBaht(limit)} (${budgetPercent(spent, limit)}%) ${left < 0 ? "เกิน" : "เหลือ"} ${formatBaht(Math.abs(left))}`;
     })
     .join("\n");
 

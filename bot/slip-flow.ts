@@ -125,7 +125,7 @@ export function createSlipFlow(deps: SlipFlowDeps) {
     logError(error);
     if (error instanceof DownloadError)
       return `${error.message} เช็กอินเทอร์เน็ตแล้วลองใหม่`;
-    return "อ่านสลิปไม่สำเร็จ ดูรายละเอียดได้ในหน้าต่างที่รันบอท";
+    return "อ่านสลิปไม่สำเร็จ ดูสาเหตุได้ใน log ของบอท";
   }
 
   /** ตอบไม่ได้เพราะข้อความผิดรูปแบบ ลองใหม่ก็ไม่ผ่าน จึงข้าม ส่วนเน็ตหลุดหรือไม่มีสิทธิ์ให้โยนต่อเพื่อกลับมาทำใหม่ */

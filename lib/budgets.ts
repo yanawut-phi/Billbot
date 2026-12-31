@@ -22,6 +22,10 @@ export type BudgetStatus = {
 export const budgetLevel = (spent: number, limit: number): Level =>
   spent > limit ? LEVEL.over : spent * 5 >= limit * 4 ? LEVEL.near : LEVEL.ok;
 
+/** ปัดลง ไม่ให้ขึ้น 100% ทั้งที่ยังเหลือ คูณก่อนหาร ไม่อย่างนั้น 29% จะกลายเป็น 28.99 */
+export const budgetPercent = (spent: number, limit: number): number =>
+  Math.floor((spent * 100) / limit);
+
 /** key เป็นเดือนหรือวัน นับรายจ่ายตั้งแต่ต้นเดือนถึงสิ้นช่วงนั้น หมวดที่ใช้ไปมากสุดเทียบกับงบขึ้นก่อน */
 export async function loadBudgets(
   db: Db,

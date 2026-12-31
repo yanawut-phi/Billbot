@@ -25,6 +25,7 @@ import {
   deleteTransaction,
   getTransaction,
   NOTE_MAX,
+  reviseTransaction,
   updateTransaction,
 } from "../lib/transactions";
 import { createBudgetCommand } from "./budget";
@@ -119,12 +120,15 @@ export function createInteractions(deps: InteractionDeps, flow: SlipFlow) {
           content: `${flow.explain(error)}\nส่งคำสั่ง /slip ใหม่เพื่อลองอีกครั้ง`,
         };
       }
-      const reply = await deliver(interaction, body);
-      // รายการบันทึกแล้ว ถ้าใส่ลิงก์ไม่ได้ก็แค่เปิดดูสลิปจากเว็บไม่ได้ ไม่ใช่รายการพลาด
-      if (savedId)
-        await updateTransaction(db, savedId, { messageUrl: reply.url }).catch(
-          logError,
-        );
+      try {
+        const reply = await deliver(interaction, body);
+        if (savedId)
+          await updateTransaction(db, savedId, { messageUrl: reply.url });
+      } catch (error) {
+        // บันทึกแล้ว ถ้าตอบหรือใส่ลิงก์สลิปไม่ได้ ห้ามบอกว่าไม่สำเร็จ เพราะจะทำให้ส่งซ้ำ
+        if (!savedId) throw error;
+        logError(error);
+      }
     });
   }
 
@@ -205,10 +209,12 @@ export function createInteractions(deps: InteractionDeps, flow: SlipFlow) {
       case "setType": {
         await interaction.deferUpdate();
         const { type, txId } = action;
-        const tx = await updateTransaction(db, txId, {
-          type,
-          ...(type === "transfer" && { category: SAVINGS }),
-        });
+        // ข้อความเก่าของใบเดียวกันยังมีปุ่มนี้ รายการจึงอาจอยู่ในหมวดของเงินตัวเองแล้ว
+        const tx = await reviseTransaction(db, txId, (current) =>
+          type === "transfer"
+            ? { type, category: SAVINGS }
+            : reconcile({ type, category: current.category }, current),
+        );
         await interaction.editReply(tx ? txMessage(tx) : GONE);
         return;
       }
@@ -255,13 +261,12 @@ export function createInteractions(deps: InteractionDeps, flow: SlipFlow) {
 
     await interaction.deferUpdate();
     const note = cleanText(fields.getTextInputValue("note"), NOTE_MAX);
-    const before = await getTransaction(db, action.txId);
-    const tx = await updateTransaction(db, action.txId, {
-      ...reconcile({ type, category }, before),
+    const tx = await reviseTransaction(db, action.txId, (current) => ({
+      ...reconcile({ type, category }, current),
       amountSatang,
       occurredAt,
       note,
-    });
+    }));
     await interaction.editReply(tx ? txMessage(tx) : GONE);
   }
 

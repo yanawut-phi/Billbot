@@ -1,6 +1,6 @@
 # สถาปัตยกรรม
 
-ปรับล่าสุด 31 ธ.ค. 2569 หลังเพิ่มห้องสรุป วิธีติดตั้งและใช้งานอยู่ใน [README](../README.md)
+ปรับล่าสุด 31 ธ.ค. 2569 หลัง WP-11 วิธีติดตั้งและใช้งานอยู่ใน [README](../README.md)
 
 ## ภาพรวม
 
@@ -52,13 +52,18 @@ flowchart TB
   index --> rest[bot/rest]
   bot --> inbox[bot/inbox]
   bot --> handlers[bot/handlers]
-  bot --> summary[bot/summary]
+  bot --> rooms[bot/rooms]
+  bot --> clock[bot/summary-clock]
+  clock --> rooms
+  clock --> summary[bot/summary]
+  clock --> chart
   summary --> overview
   summary --> state[bot/state]
   bot --> budget[bot/budget]
   summary --> budget
   summary --> chart[bot/chart]
   budget --> budgets[lib/budgets]
+  summary --> budgets
   budgets --> client
   inbox --> state
   state --> client
@@ -69,6 +74,7 @@ flowchart TB
   inter --> budget
   manual --> ui
   manual --> tx
+  manual --> overview
   inter --> ui[bot/ui]
   flow --> ui
   inter --> cid[bot/custom-id]
@@ -88,16 +94,23 @@ flowchart TB
   overview --> client
   overview --> balance[lib/balance]
   session --> auth[lib/auth]
+  pages --> sections[app/overview]
+  sections --> budgets
+  sections --> overview
   actions[app/actions] --> auth
+  scripts[scripts/export และ restore] --> backup[lib/backup]
+  backup --> client
   auth --> client
 ```
 
-แผนภาพละโมดูลพื้นฐาน (`categories`, `dates`, `money`, `text`) `periods`, `chart`, `errors` และ `bot/queue` ไว้ วัดด้วย madge: 54 โมดูล ไม่มี circular dependency
+แผนภาพละโมดูลพื้นฐาน (`categories`, `dates`, `money`, `text`) `periods`, `chart`, `errors` และ `bot/queue` ไว้ รวมถึงเส้นที่ใช้แค่ชนิดข้อมูลหรือค่าคงที่ วัดด้วย madge: 63 โมดูล ไม่มี circular dependency และไม่มีเส้นที่ผิดกฎการพึ่งพาด้านล่าง
 
 | โมดูล | หน้าที่ |
 |---|---|
 | `bot/index.ts` | จุดเริ่ม: อ่าน config สร้าง client และเรียก `createBot` |
-| `bot/app.ts` | เริ่มและหยุดบอท ตรวจสิทธิ์ ต่อ event ของ Discord |
+| `bot/app.ts` | เริ่มและหยุดบอท ต่อ event ของ Discord |
+| `bot/rooms.ts` | หาห้องที่ตั้งไว้ และตรวจสิทธิ์ของบอทในห้อง |
+| `bot/summary-clock.ts` | ดูนาฬิกา แล้วสั่งส่งสรุปเมื่อครบวัน เดือน และปี |
 | `bot/slip-flow.ts` | จากรูปจนได้คำตอบ: ดาวน์โหลด อ่าน บันทึก ตอบ |
 | `bot/interactions.ts` | รับคำสั่ง ปุ่ม และหน้าต่างแก้ไข |
 | `bot/manual.ts` | `/income` และ `/expense` บันทึกเงินที่ไม่มีสลิปและเงินที่มีอยู่เดิม |
@@ -123,15 +136,18 @@ flowchart TB
 | `lib/chart.ts` | เส้นบอกค่าของแกนกราฟ |
 | `lib/errors.ts` | แปลง error เป็นข้อความ log ที่ไม่มีข้อมูลบนสลิป |
 | `lib/csv.ts` | แปลงรายการเป็น CSV ที่เปิดใน Excel ได้ปลอดภัย |
+| `lib/backup.ts` | อ่านทุกตารางไว้สำรอง ตรวจไฟล์ และกู้ลงฐานข้อมูลว่าง |
 | `lib/auth.ts`, `lib/session.ts` | รหัสผ่าน จำกัดการเดา และคุกกี้ |
 | `app/page.tsx`, `app/transactions/` | หน้าภาพรวมและหน้ารายการ |
+| `app/overview/` | ส่วนต่างๆ ของหน้าภาพรวม: แถบช่วงเวลา การ์ดตัวเลข งบ หมวดที่จ่าย และตารางสรุป |
 | `app/trend.tsx`, `app/period-picker.tsx` | กราฟหลักและตัวเลือกช่วงเวลา (ทำงานในเบราว์เซอร์) |
 | `app/graphics.tsx`, `app/icons.tsx` | วงกลมหมวดหมู่ เส้นแนวโน้ม ไอคอน และสีของหมวด |
-| `scripts/` | สร้างตาราง ส่งออก CSV ลองอ่านสลิป และเว็บตัวอย่าง |
+| `scripts/` | สร้างตาราง สำรองและกู้ข้อมูล ลองอ่านสลิป และเว็บตัวอย่าง |
 
 ### กฎการพึ่งพา
 
 - `bot/` และ `app/` เรียก `lib/` ได้ แต่ `lib/` ห้ามเรียกกลับ และ `bot/` กับ `app/` ห้ามเรียกกัน
+- `app/` และ `lib/` ห้ามเรียก `scripts/` และ `tests/` ด้วย เพราะ `.vercelignore` ไม่ส่งสองโฟลเดอร์นี้กับ `bot/` ขึ้น Vercel
 - `lib/session.ts` ใช้ API ของ Next จึงใช้ได้เฉพาะจาก `app/`
 - ทุกหน้าที่แสดงข้อมูลต้องเรียก `requireSession()` ก่อนอ่านฐานข้อมูล `npm run test:web` หาหน้าใหม่เองและไม่ผ่านถ้าลืม
 - งานในคิวของบอทต้องมีเพดานเวลาที่รวมการอ่านเนื้อคำตอบ เพราะงานเดียวที่ค้างทำให้บอทเงียบทั้งตัว
@@ -227,6 +243,7 @@ erDiagram
 | หมวดของเงินตัวเอง | `เงินออม` `ถอนเงินออม` `ยอดยกมา` `เงินออมยกมา` ใช้คู่กับประเภท `transfer` | คงเหลือและเงินออมย้อนหลังผิด |
 | คุกกี้ `slip_session` | `<หมดอายุ>.<ลายเซ็น>` | ทุกเครื่องต้องล็อกอินใหม่ |
 | URL ของเว็บ | `/?period=` และ `/transactions?period=&type=&category=&q=` โดย `period` เป็น `2026`, `2026-12` หรือ `2026-12-30` ส่วน `month=` แบบเดิมยังรับอยู่ | ลิงก์ที่บันทึกไว้ใช้ไม่ได้ |
+| ไฟล์สำรอง `.json` | `version` เป็น 1 และมีทุกช่องของสี่ตาราง ถ้าเพิ่มช่องในตาราง ต้องยังอ่านไฟล์เก่าได้ | กู้จากไฟล์ที่สำรองไว้ก่อนหน้าไม่ได้ |
 | ตัวแปรแวดล้อม | ตาม `env.example` | บอทหรือเว็บเริ่มไม่ได้ |
 
 ### เงื่อนไขที่ต้องจริงเสมอ
@@ -242,6 +259,7 @@ erDiagram
 
 ## การตัดสินใจสำคัญ
 
+- **กู้ข้อมูลลงฐานข้อมูลว่างเท่านั้น:** รวมกับข้อมูลที่มีอยู่ต้องตัดสินว่าฝั่งไหนถูก ซึ่งเดาแทนเจ้าของไม่ได้ ระหว่างกู้ล็อกทั้งสี่ตารางไว้ บอทที่เพิ่งเปิดจึงเขียนแทรกไม่ได้
 - **วาดกราฟใน Discord ด้วย `next/og`:** มากับ Next.js ที่ติดตั้งอยู่แล้ว และมีฟอนต์ในตัว ผลจึงเหมือนกันทุกเครื่อง ฟอนต์นั้นไม่มีภาษาไทย ในรูปจึงมีแต่ตัวเลข ส่วนคำอธิบายอยู่ในข้อความ ใช้แรมเพิ่มราว 100 MB หลังวาดครั้งแรก
 - **ใช้ `Dockerfile` แทน `railway.json`:** Railway เลิกอ่าน `railway.json` วันที่ 1 ม.ค. 2570 และ `Dockerfile` ย้ายไปผู้ให้บริการอื่นได้ เรียก `node` ตรงๆ เพื่อให้บอทได้รับสัญญาณปิด ส่วน Vercel เลือก Next.js ก่อน `Dockerfile` จึงห้ามเปลี่ยนชื่อเป็น `Dockerfile.vercel`
 - **แยกบอทจากเว็บ:** การอ่านรูปในห้องอัตโนมัติต้องต่อ Discord ค้างไว้ ซึ่งฟังก์ชันของ Vercel ทำไม่ได้
