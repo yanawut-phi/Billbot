@@ -3,6 +3,7 @@ import {
   bigint,
   check,
   index,
+  integer,
   pgTable,
   text,
   timestamp,
@@ -58,6 +59,19 @@ export const botState = pgTable("bot_state", {
   key: text("key").primaryKey(),
   value: text("value").notNull(),
 });
+
+/** งบต่อเดือนของแต่ละหมวด */
+export const budgets = pgTable(
+  "budgets",
+  {
+    category: text("category").primaryKey(),
+    limitSatang: bigint("limit_satang", { mode: "number" }).notNull(),
+    /** เตือนไปถึงระดับไหนแล้วในเดือนไหน ("2026-12") กันเตือนซ้ำ */
+    alertedMonth: text("alerted_month"),
+    alertedLevel: integer("alerted_level").notNull().default(0),
+  },
+  (t) => [check("budgets_limit_positive", sql`${t.limitSatang} > 0`)],
+);
 
 export const loginFailures = pgTable(
   "login_failures",

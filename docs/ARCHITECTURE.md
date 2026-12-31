@@ -55,12 +55,17 @@ flowchart TB
   bot --> summary[bot/summary]
   summary --> overview
   summary --> state[bot/state]
+  bot --> budget[bot/budget]
+  summary --> budget
+  budget --> budgets[lib/budgets]
+  budgets --> client
   inbox --> state
   state --> client
   handlers --> flow[bot/slip-flow]
   handlers --> inter[bot/interactions]
   inter --> flow
   inter --> manual[bot/manual]
+  inter --> budget
   manual --> ui
   manual --> tx
   inter --> ui[bot/ui]
@@ -78,6 +83,7 @@ flowchart TB
   pages[app/page, app/transactions] --> session[lib/session]
   pages --> tx
   pages --> overview[lib/overview]
+  pages --> budgets
   overview --> client
   overview --> balance[lib/balance]
   session --> auth[lib/auth]
@@ -85,7 +91,7 @@ flowchart TB
   auth --> client
 ```
 
-แผนภาพละโมดูลพื้นฐาน (`categories`, `dates`, `money`, `text`) `periods`, `chart`, `errors` และ `bot/queue` ไว้ วัดด้วย madge: 51 โมดูล ไม่มี circular dependency
+แผนภาพละโมดูลพื้นฐาน (`categories`, `dates`, `money`, `text`) `periods`, `chart`, `errors` และ `bot/queue` ไว้ วัดด้วย madge: 53 โมดูล ไม่มี circular dependency
 
 | โมดูล | หน้าที่ |
 |---|---|
@@ -94,6 +100,7 @@ flowchart TB
 | `bot/slip-flow.ts` | จากรูปจนได้คำตอบ: ดาวน์โหลด อ่าน บันทึก ตอบ |
 | `bot/interactions.ts` | รับคำสั่ง ปุ่ม และหน้าต่างแก้ไข |
 | `bot/manual.ts` | `/income` และ `/expense` บันทึกเงินที่ไม่มีสลิปและเงินที่มีอยู่เดิม |
+| `bot/budget.ts` | คำสั่ง `/budget` และข้อความเตือนงบ |
 | `bot/custom-id.ts` | สร้างและแกะ id ของปุ่มที่เดียว |
 | `bot/handlers.ts` | ประกอบ `slip-flow` กับ `interactions` |
 | `bot/inbox.ts` | อ่านข้อความในห้องตามลำดับ จำตำแหน่ง และลองใหม่เมื่อพลาด |
@@ -107,6 +114,7 @@ flowchart TB
 | `lib/slips/names.ts` | เทียบชื่อเพื่อแยกรายรับกับรายจ่าย |
 | `lib/transactions.ts` | query ของรายการ |
 | `lib/overview.ts` | ยอดรวม หมวดหมู่ และค่าในกราฟของวัน เดือน หรือปี |
+| `lib/budgets.ts` | งบต่อหมวด ยอดที่ใช้ไป และจำว่าเตือนถึงระดับไหนแล้ว |
 | `lib/balance.ts` | คงเหลือกับเงินออมสะสม และการดึงเงินออมมาชดเชย |
 | `lib/categories.ts` | ประเภท หมวดหมู่ และหมวดไหนเปลี่ยนเงินก้อนไหน |
 | `lib/periods.ts` | รูปแบบของช่วงเวลา การเลื่อนช่วง และช่วงไหนจบแล้ว |
@@ -189,6 +197,12 @@ erDiagram
     text key PK
     text value
   }
+  budgets {
+    text category PK
+    bigint limit_satang
+    text alerted_month
+    integer alerted_level
+  }
   login_failures {
     uuid id PK
     text ip_hash
@@ -197,6 +211,8 @@ erDiagram
 ```
 
 ไม่มี foreign key โดยตั้งใจ `processed_attachments` ต้องอยู่ต่อแม้ลบรายการแล้ว เพื่อไม่ให้รูปเดิมถูกอ่านซ้ำ
+
+`budgets` มีงบปัจจุบันของแต่ละหมวดเท่านั้น ไม่เก็บงบย้อนหลัง ถ้ายังไม่ได้สร้างตารางนี้ เว็บและสรุปจะทำงานเหมือนไม่ได้ตั้งงบ ส่วน `/budget` จะบอกให้รัน `npm run db:migrate`
 
 ## สัญญาที่ห้ามเปลี่ยนโดยไม่วางแผน
 

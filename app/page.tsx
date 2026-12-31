@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { loadBudgets, type BudgetStatus } from "../lib/budgets";
 import { SAVINGS } from "../lib/categories";
 import { dayKey, thai } from "../lib/dates";
 import { getDb } from "../lib/db/client";
@@ -61,9 +62,11 @@ export default async function Dashboard({
       : today.slice(0, 7);
   const unit = unitOf(period);
   const db = getDb();
-  const [o, items] = await Promise.all([
+  const [o, items, budgets] = await Promise.all([
     loadOverview(db, period, today),
     listTransactions(db, { period }, RECENT[unit]),
+    // งบเป็นรายเดือน จึงไม่มีในหน้ารายปี
+    unit === "year" ? [] : loadBudgets(db, period),
   ]);
   const listHref = `/transactions?period=${period}`;
   const chartOf = unit === "day" ? period.slice(0, 7) : period;
@@ -101,7 +104,12 @@ export default async function Dashboard({
             }))}
             selected={unit === "day" ? period : undefined}
           />
-          <Spending o={o} listHref={listHref} />
+          <div className="side">
+            {budgets.length > 0 && (
+              <Budgets budgets={budgets} period={period} today={today} />
+            )}
+            <Spending o={o} listHref={listHref} />
+          </div>
           {unit !== "day" && <Breakdown unit={unit} o={o} />}
           <section className="card recent">
             <div className="heading">
@@ -314,6 +322,52 @@ function Change({
       <span className="sr">{by > 0 ? "เพิ่มขึ้น" : "ลดลง"}</span>
       {text}
     </dd>
+  );
+}
+
+/** ตามลำดับของ LEVEL ใน lib/budgets.ts */
+const LEVEL_CLASS = [undefined, "near", "over"] as const;
+
+function Budgets({
+  budgets,
+  period,
+  today,
+}: {
+  budgets: BudgetStatus[];
+  period: string;
+  today: string;
+}) {
+  const month = period.slice(0, 7);
+  const notes = [
+    unitOf(period) === "day" && `นับถึงวันที่ ${formatPeriod(period)}`,
+    !today.startsWith(month) && "เทียบกับงบที่ตั้งไว้ตอนนี้",
+  ].filter(Boolean);
+  return (
+    <section className="card budgets">
+      <h2>{`งบเดือน${formatPeriod(month)}`}</h2>
+      {notes.length > 0 && <p>{notes.join(" ")}</p>}
+      <ul className="categories">
+        {budgets.map(({ category, limit, spent, level }) => {
+          const percent = Math.floor((spent / limit) * 100);
+          const left = limit - spent;
+          return (
+            <li key={category} className={LEVEL_CLASS[level]}>
+              <Tile look={categoryLook(category)} />
+              <Link
+                href={`/transactions?period=${month}&type=expense&category=${encodeURIComponent(category)}`}
+              >
+                {category}
+              </Link>
+              <b>{`${left < 0 ? "เกิน" : "เหลือ"} ${formatBaht(Math.abs(left))}`}</b>
+              <span>{`${formatBaht(spent)} จาก ${formatBaht(limit)} (${percent}%)`}</span>
+              <i aria-hidden="true">
+                <i style={{ width: `${Math.min(percent, 100)}%` }} />
+              </i>
+            </li>
+          );
+        })}
+      </ul>
+    </section>
   );
 }
 

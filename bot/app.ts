@@ -12,6 +12,7 @@ import type { Db } from "../lib/db/client";
 import { describeError } from "../lib/errors";
 import type { SlipReader } from "../lib/slips/read";
 import { NOTE_MAX } from "../lib/transactions";
+import { budgetCommandDefinition, sendBudgetAlerts } from "./budget";
 import type { Config } from "./config";
 import { createHandlers } from "./handlers";
 import { Inbox, PAGE_SIZE, Retrier } from "./inbox";
@@ -126,8 +127,13 @@ export function createBot({
       void stop(0);
     },
   });
+  const readRoom = (seen?: Message) =>
+    queue.add(async () => {
+      await inbox.sync(seen);
+      await checkBudgets();
+    });
   const retrier = new Retrier(
-    () => queue.add(() => inbox.sync()),
+    () => readRoom(),
     (error, delay) => {
       if (stopping) return;
       logError(error);
@@ -136,8 +142,22 @@ export function createBot({
       );
     },
   );
-  const sync = (seen?: Message) =>
-    retrier.run(() => queue.add(() => inbox.sync(seen)));
+  const sync = (seen?: Message) => retrier.run(() => readRoom(seen));
+
+  // ---------- เตือนงบ ----------
+
+  const summaryChannel = () =>
+    config.summaryChannelId
+      ? room(config.summaryChannelId, "DISCORD_SUMMARY_CHANNEL_ID")
+      : slipChannel();
+
+  /** เรียกจากในคิวเท่านั้น จะได้ไม่เตือนซ้อนกัน ถ้าพลาดจะเตือนใหม่เมื่อมีรายการถัดไป */
+  async function checkBudgets(): Promise<void> {
+    if (stopping) return;
+    await sendBudgetAlerts(db, async (body) =>
+      (await summaryChannel()).send(body),
+    ).catch(logError);
+  }
 
   // ---------- ส่งสรุปเมื่อครบวัน เดือน และปี ----------
 
@@ -149,10 +169,7 @@ export function createBot({
         // อ่านสลิปที่ค้างก่อน ยอดจะได้ครบ และถ้ามีบอทอีกตัวมาแทนแล้วจะได้หยุดโดยไม่ส่งซ้ำ
         await inbox.sync();
         if (stopping || !config.summaryChannelId) return;
-        const channel = await room(
-          config.summaryChannelId,
-          "DISCORD_SUMMARY_CHANNEL_ID",
-        );
+        const channel = await summaryChannel();
         checkPermissions(channel, TO_POST);
         await sendSummaries(db, (body) => channel.send(body));
       }),
@@ -247,7 +264,11 @@ export function createBot({
         const channel = await slipChannel();
         checkPermissions(channel, TO_READ_SLIPS);
         await ready.application.commands.set(
-          [slipCommandDefinition, ...manualCommandDefinitions],
+          [
+            slipCommandDefinition,
+            ...manualCommandDefinitions,
+            budgetCommandDefinition,
+          ],
           config.guildId,
         );
         await inbox.claim();
@@ -267,10 +288,11 @@ export function createBot({
         if (message.channelId === config.channelId && !message.author.bot)
           void sync(message);
       });
-      client.on(
-        Events.InteractionCreate,
-        (interaction) => void onInteraction(interaction),
-      );
+      client.on(Events.InteractionCreate, async (interaction) => {
+        await onInteraction(interaction);
+        if (interaction.user.id === config.ownerId)
+          await queue.add(checkBudgets);
+      });
       // หลุดแล้วต่อใหม่ (เช่น คอมหลับ) อาจพลาดข้อความ จึงตามอ่านอีกรอบ
       client.on(Events.ShardReady, () => void sync());
       client.on(Events.ShardResume, () => void sync());

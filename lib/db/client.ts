@@ -24,13 +24,18 @@ export function poolSize(value: string | undefined): number {
   return Number.isInteger(size) && size > 0 ? size : 3;
 }
 
-export function connect(databaseUrl: string) {
+/** รวมเวลาต่อใหม่ตอน Neon เพิ่งตื่นด้วย จึงเผื่อไว้มากกว่า connect_timeout */
+const QUERY_SECONDS = 30;
+
+export function connect(databaseUrl: string, querySeconds = QUERY_SECONDS) {
   const client = postgres(parseDatabaseUrl(databaseUrl), {
     prepare: false,
     max: poolSize(process.env.DB_MAX_CONNECTIONS),
     // ปล่อยการเชื่อมต่อเมื่อว่าง เพื่อให้ Neon พักเครื่องได้และไม่กินโควตาฟรี
     idle_timeout: 20,
     connect_timeout: 15,
+    // เน็ตที่เงียบไปเฉยๆ ทำให้ query ค้างไม่มีกำหนด และงานเดียวที่ค้างทำให้บอทเงียบทั้งตัว
+    query_timeout: querySeconds,
   });
   return {
     db: drizzle(client, { schema }) as unknown as Db,

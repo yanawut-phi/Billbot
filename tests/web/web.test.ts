@@ -2,7 +2,7 @@ import { globSync } from "node:fs";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { createSession, SESSION_COOKIE, SESSION_SECONDS } from "../../lib/auth";
 import { dayKey } from "../../lib/dates";
-import { transactions } from "../../lib/db/schema";
+import { budgets, transactions } from "../../lib/db/schema";
 import { formatPeriod } from "../../lib/periods";
 import { PASSWORD, SECRET, startWeb } from "./server";
 
@@ -74,6 +74,10 @@ beforeAll(async () => {
       occurredAt: new Date("2022-06-01T05:00:00Z"),
       dedupeKey: "manual:cash",
     },
+  ]);
+  await web.db.insert(budgets).values([
+    { category: "อาหาร", limitSatang: 2000_00 },
+    { category: "ช้อปปิ้ง", limitSatang: 10000_00 },
   ]);
 });
 afterAll(() => web?.stop());
@@ -205,6 +209,19 @@ describe("ภาพรวม", () => {
     expect(card((await page("/?period=2021-04")).html, "เงินออม")).toBe(
       "3,766.00",
     );
+  });
+  it("แสดงงบของทั้งเดือน ดูรายวันนับถึงวันนั้น ส่วนรายปีไม่มี", async () => {
+    const month = (await page("/?period=2021-03")).html;
+    expect(month).toContain("งบเดือนมีนาคม 2564");
+    expect(month).toContain("เกิน 5,000.00");
+    expect(month).toContain("เหลือ 766.00");
+    expect(month).toContain("เทียบกับงบที่ตั้งไว้ตอนนี้");
+    const day = (await page("/?period=2021-03-19")).html;
+    expect(day).toContain("งบเดือนมีนาคม 2564");
+    expect(day).toContain("เหลือ 10,000.00");
+    expect(day).not.toContain("เกิน 5,000.00");
+    expect((await page("/?period=2021")).html).not.toContain("งบเดือน");
+    expect((await page("/")).html).not.toContain("งบที่ตั้งไว้ตอนนี้");
   });
   it("รายการที่พิมพ์เองแสดงโน้ตเป็นชื่อ และแยกการถอนออกจากการออม", async () => {
     const { html } = await page("/transactions?period=2021-03");

@@ -5,9 +5,10 @@ import {
   type SlashCommandStringOption,
 } from "discord.js";
 import {
+  EXPENSE_CATEGORIES,
   OPENING,
   OPENING_SAVINGS,
-  SLIP_CATEGORIES,
+  isExpenseCategory,
   type Category,
   type TxType,
 } from "../lib/categories";
@@ -46,7 +47,6 @@ const INCOME_KINDS = new Map<string, Entry & { label: string }>([
     },
   ],
 ]);
-const EXPENSE_CATEGORIES = SLIP_CATEGORIES.filter((c) => c !== INCOME);
 
 const amount = (o: SlashCommandStringOption) =>
   o
@@ -102,9 +102,10 @@ const COMMANDS = new Map<string, (options: Options) => Entry | string>([
   [
     "expense",
     (options) => {
-      const picked = options.getString("category") ?? "อื่นๆ";
-      const category = EXPENSE_CATEGORIES.find((c) => c === picked);
-      return category ? { type: "expense", category } : "หมวดหมู่ไม่ถูกต้อง";
+      const category = options.getString("category") ?? "อื่นๆ";
+      return isExpenseCategory(category)
+        ? { type: "expense", category }
+        : "หมวดหมู่ไม่ถูกต้อง";
     },
   ],
 ]);

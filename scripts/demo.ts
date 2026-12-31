@@ -7,7 +7,7 @@ import { drizzle } from "drizzle-orm/pglite";
 import { migrate } from "drizzle-orm/pglite/migrator";
 import type { TxType } from "../lib/categories";
 import { monthKey } from "../lib/dates";
-import { transactions } from "../lib/db/schema";
+import { budgets, transactions } from "../lib/db/schema";
 import { periodRange, shiftPeriod } from "../lib/periods";
 
 const PASSWORD = "demo-password";
@@ -107,6 +107,15 @@ await db.insert(transactions).values(
       messageUrl: other && "https://discord.com/channels/0/0/0",
       dedupeKey: `${other ? "demo" : "manual"}:${i}`,
     })),
+);
+
+await db.insert(budgets).values(
+  Object.entries({
+    อาหาร: 3000,
+    เดินทาง: 1500,
+    ช้อปปิ้ง: 2000,
+    บันเทิง: 1500,
+  }).map(([category, baht]) => ({ category, limitSatang: baht * 100 })),
 );
 
 const server = new PGLiteSocketServer({

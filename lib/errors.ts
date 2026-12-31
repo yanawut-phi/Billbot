@@ -23,6 +23,22 @@ function headline(error: Error): string {
   return `${error.name}: ${message}${fields.length ? ` (${fields.join(", ")})` : ""}`;
 }
 
+/** หารหัสในสาเหตุที่ซ้อนอยู่ด้วย เพราะ Drizzle ห่อ error ของฐานข้อมูลไว้อีกชั้น */
+function hasCode(error: unknown, ...codes: string[]): boolean {
+  for (let depth = 0; error instanceof Error && depth < 5; depth++) {
+    if ("code" in error && codes.includes(String(error.code))) return true;
+    error = error.cause;
+  }
+  return false;
+}
+
+/** ส่งคำสั่งไปแล้วแต่ไม่ได้คำตอบ จึงไม่รู้ว่าฐานข้อมูลทำไปแล้วหรือยัง */
+export const isDatabaseSilent = (error: unknown) =>
+  hasCode(error, "QUERY_TIMEOUT", "CONNECTION_DESTROYED", "CONNECTION_CLOSED");
+
+/** โค้ดใหม่กว่าฐานข้อมูล เพราะยังไม่ได้รัน db:migrate */
+export const isTableMissing = (error: unknown) => hasCode(error, "42P01");
+
 /** ข้อความสำหรับ log ที่คัดลอกไปถามคนอื่นได้ ไม่มีข้อมูลบนสลิป */
 export function describeError(error: unknown): string {
   if (!(error instanceof Error)) return String(error);

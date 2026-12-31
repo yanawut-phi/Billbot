@@ -1,5 +1,6 @@
 import { EmbedBuilder } from "discord.js";
 import { eq } from "drizzle-orm";
+import { loadBudgets, type BudgetStatus } from "../lib/budgets";
 import { dayKey } from "../lib/dates";
 import type { Db } from "../lib/db/client";
 import { botState } from "../lib/db/schema";
@@ -11,6 +12,7 @@ import {
   unitOf,
   type PeriodUnit,
 } from "../lib/periods";
+import { budgetLines, budgetTitle } from "./budget";
 import { setState } from "./state";
 
 /** ช่วงล่าสุดที่ส่งสรุปไปแล้ว */
@@ -41,7 +43,11 @@ function change(now: number, was: number, before: string): string | null {
   return `${rounded > 0 ? "เพิ่มขึ้น" : "ลดลง"} ${Math.abs(rounded)}% จาก${before}`;
 }
 
-export function summaryMessage(key: string, o: Overview) {
+export function summaryMessage(
+  key: string,
+  o: Overview,
+  budgets: BudgetStatus[],
+) {
   const { title, before, average } = WORDS[unitOf(key)];
   const lines = (...parts: (string | null | false)[]) =>
     parts.filter(Boolean).join("\n");
@@ -97,6 +103,8 @@ export function summaryMessage(key: string, o: Overview) {
         .join("\n"),
     });
   }
+  if (budgets.length)
+    embed.addFields({ name: budgetTitle(key), value: budgetLines(budgets) });
   return { embeds: [embed] };
 }
 
@@ -109,7 +117,11 @@ export async function sendSummaries(
   const today = dayKey(now);
   const [last] = await db.select().from(botState).where(eq(botState.key, LAST));
   for (const key of finishedSince(last?.value ?? null, today)) {
-    await send(summaryMessage(key, await loadOverview(db, key, today)));
+    // งบเป็นรายเดือน จึงไม่มีในสรุปรายปี
+    const budgets = unitOf(key) === "year" ? [] : await loadBudgets(db, key);
+    await send(
+      summaryMessage(key, await loadOverview(db, key, today), budgets),
+    );
     await setState(db, LAST, key);
   }
 }

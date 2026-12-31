@@ -18,6 +18,7 @@ import {
 } from "../lib/categories";
 import { parseDateInput } from "../lib/dates";
 import type { Db } from "../lib/db/client";
+import { isDatabaseSilent, isTableMissing } from "../lib/errors";
 import { parseBaht } from "../lib/money";
 import { cleanText } from "../lib/text";
 import {
@@ -26,6 +27,7 @@ import {
   NOTE_MAX,
   updateTransaction,
 } from "../lib/transactions";
+import { createBudgetCommand } from "./budget";
 import type { Config } from "./config";
 import { parseCustomId } from "./custom-id";
 import { createManualCommands } from "./manual";
@@ -43,6 +45,14 @@ export type InteractionDeps = {
 
 const GONE = { content: "รายการนี้ถูกลบไปแล้ว", embeds: [], components: [] };
 
+function explain(error: unknown): string {
+  if (isDatabaseSilent(error))
+    return "ฐานข้อมูลไม่ตอบ จึงไม่แน่ใจว่าบันทึกไปแล้วหรือยัง เช็กบนเว็บก่อนลองใหม่";
+  if (isTableMissing(error))
+    return "ฐานข้อมูลยังเป็นรุ่นเก่า รัน `npm run db:migrate` แล้วลองใหม่";
+  return "ทำรายการไม่สำเร็จ ลองใหม่อีกครั้ง";
+}
+
 /** คำสั่ง / ปุ่ม และหน้าต่างแก้ไข */
 export function createInteractions(deps: InteractionDeps, flow: SlipFlow) {
   const { db, config, queue, logError } = deps;
@@ -58,6 +68,7 @@ export function createInteractions(deps: InteractionDeps, flow: SlipFlow) {
       return (await deps.slipChannel()).send(body);
     });
   const manualCommand = createManualCommands(db, deliver, logError);
+  const budgetCommand = createBudgetCommand(db);
 
   async function onCommand(
     interaction: ChatInputCommandInteraction,
@@ -70,6 +81,8 @@ export function createInteractions(deps: InteractionDeps, flow: SlipFlow) {
       return;
     }
     if (interaction.commandName === "slip") await slipCommand(interaction);
+    else if (interaction.commandName === "budget")
+      await budgetCommand(interaction);
     else await manualCommand(interaction);
   }
 
@@ -274,9 +287,9 @@ export function createInteractions(deps: InteractionDeps, flow: SlipFlow) {
       logError(error);
       if (!interaction.isRepliable()) return;
       const notice = {
-        content: "ทำรายการไม่สำเร็จ ลองใหม่อีกครั้ง",
-        flags: MessageFlags.Ephemeral,
-      } as const;
+        content: explain(error),
+        flags: MessageFlags.Ephemeral as const,
+      };
       await (
         interaction.deferred || interaction.replied
           ? interaction.followUp(notice)

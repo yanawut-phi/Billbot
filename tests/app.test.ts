@@ -12,6 +12,7 @@ import {
 import { createBot } from "../bot/app";
 import type { Db } from "../lib/db/client";
 import type { SlipData } from "../lib/slips/read";
+import { setBudget } from "../lib/budgets";
 import { listTransactions } from "../lib/transactions";
 import { clearDb, slip, testDb } from "./helpers";
 
@@ -113,6 +114,7 @@ function open(
       roles: { everyone: EVERYONE },
     },
     messages: { fetch: fetchMessages },
+    send: vi.fn(async (_: any) => ({})),
   };
   const summary = {
     id: SUMMARY,
@@ -161,6 +163,7 @@ function open(
     setCommands,
     fetchMessages,
     summary: summary.send,
+    slipRoom: channel.send,
     /** ต่อ Discord สำเร็จ */
     async ready() {
       await bot.start();
@@ -188,6 +191,7 @@ describe("เริ่มบอท", () => {
       "slip",
       "income",
       "expense",
+      "budget",
     ]);
     const category = commands[2]
       .toJSON()
@@ -485,6 +489,89 @@ describe("ห้องสรุป", () => {
     await bot.stop(0);
     expect(lines.join("\n")).toContain("DISCORD_SUMMARY_CHANNEL_ID");
     expect(bot.summary).not.toHaveBeenCalled();
+    expect(bot.proc.exitCode).toBe(0);
+  });
+});
+
+describe("เตือนงบ", () => {
+  const titles = (send: any): string[] =>
+    send.mock.calls.map(([body]: any) => body.embeds[0].toJSON().title);
+  const alerts = (send: any) => titles(send).filter((t) => /งบ/.test(t));
+  beforeEach(() => {
+    vi.useFakeTimers({
+      now: new Date("2026-12-30T15:00:00+07:00"),
+      toFake: ["Date", "setInterval", "clearInterval"],
+    });
+  });
+
+  it("สลิปทำให้ใกล้เต็มงบแล้วเกินงบ เตือนในห้องสรุประดับละครั้ง", async () => {
+    await setBudget(db, "อาหาร", 100_00, new Date());
+    const amounts = ["85", "5", "20"];
+    let n = 0;
+    const bot = open({
+      summary: true,
+      read: async () =>
+        slip({ reference: `BUDGET${n}`, amount: amounts[n++]! }),
+    });
+    await bot.ready();
+    for (const id of ["90", "91", "92"]) {
+      const m = message(id);
+      bot.receive(m);
+      await vi.waitFor(() => expect(m.reply).toHaveBeenCalled());
+    }
+    await vi.waitFor(() => expect(alerts(bot.summary)).toHaveLength(2));
+    await bot.stop(0);
+    expect(alerts(bot.summary)).toEqual([
+      expect.stringContaining("ใกล้เต็มงบ"),
+      expect.stringContaining("เกินงบ"),
+    ]);
+    expect(bot.slipRoom).not.toHaveBeenCalled();
+  });
+  it("ไม่ได้ตั้งห้องสรุป เตือนในห้องสลิปแทน", async () => {
+    await setBudget(db, "อาหาร", 50, new Date());
+    const bot = open();
+    await bot.ready();
+    bot.receive(message("93"));
+    bot.receive(message("94"));
+    await vi.waitFor(() => expect(alerts(bot.slipRoom)).toHaveLength(1));
+    await bot.stop(0);
+  });
+  it("พิมพ์ /expense แล้วเกินงบก็เตือน", async () => {
+    await setBudget(db, "อาหาร", 50_00, new Date());
+    const bot = open();
+    await bot.ready();
+    bot.client.emit(Events.InteractionCreate, {
+      id: "1",
+      user: { id: OWNER },
+      channelId: ROOM,
+      commandName: "expense",
+      createdAt: new Date(),
+      isRepliable: () => true,
+      isChatInputCommand: () => true,
+      options: {
+        getString: (name: string) =>
+          ({ amount: "60", category: "อาหาร" })[name] ?? null,
+      },
+      deferReply: vi.fn(async () => {}),
+      editReply: vi.fn(async () => ({})),
+    });
+    await vi.waitFor(() => expect(alerts(bot.slipRoom)).toHaveLength(1));
+    await bot.stop(0);
+  });
+  it("ส่งคำเตือนไม่ได้ ไม่กระทบการอ่านสลิป และเตือนใหม่ในครั้งถัดไป", async () => {
+    await setBudget(db, "อาหาร", 50, new Date());
+    const bot = open();
+    bot.slipRoom.mockRejectedValueOnce(new Error("ส่งไม่ได้"));
+    await bot.ready();
+    const [first, second] = [message("95"), message("96")];
+    bot.receive(first);
+    await vi.waitFor(() => expect(bot.slipRoom).toHaveBeenCalledTimes(1));
+    bot.receive(second);
+    await vi.waitFor(() => expect(bot.slipRoom).toHaveBeenCalledTimes(2));
+    await bot.stop(0);
+    expect(first.reply).toHaveBeenCalledTimes(1);
+    expect(second.reply).toHaveBeenCalledTimes(1);
+    expect(lines.join("\n")).toContain("ส่งไม่ได้");
     expect(bot.proc.exitCode).toBe(0);
   });
 });

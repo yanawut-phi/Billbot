@@ -36,6 +36,13 @@ export type Category = (typeof CATEGORIES)[number];
 /** หมวดที่ให้ AI เลือก ไม่มีหมวดของเงินตัวเอง เพราะ AI ไม่รู้ว่าบัญชีไหนเป็นของเจ้าของ */
 export const SLIP_CATEGORIES = CATEGORIES.filter((c) => !OWN_MONEY.has(c));
 
+/** หมวดของรายจ่าย ใช้กับ /expense และ /budget */
+export const EXPENSE_CATEGORIES = SLIP_CATEGORIES.filter(
+  (c) => c !== "เงินเดือนและรายได้",
+);
+export const isExpenseCategory = (v: string): v is Category =>
+  (EXPENSE_CATEGORIES as readonly string[]).includes(v);
+
 /** "pending" = ยังไม่รู้ว่าเป็นรายรับหรือรายจ่าย รอเจ้าของเลือกใน Discord */
 export const TX_TYPES = ["income", "expense", "transfer", "pending"] as const;
 export type TxType = (typeof TX_TYPES)[number];

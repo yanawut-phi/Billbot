@@ -1,3 +1,4 @@
+import { sql } from "drizzle-orm";
 import { DiscordAPIError, MessageFlags } from "discord.js";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { createHandlers } from "../bot/handlers";
@@ -675,6 +676,72 @@ describe("/expense", () => {
   });
 });
 
+describe("/budget", () => {
+  const budget = typed("budget");
+  const answer = async (options: Record<string, string>) => {
+    const { onInteraction } = setup();
+    const i = budget(options);
+    await onInteraction(i);
+    const [reply] = i.editReply.mock.calls[0] ?? i.reply.mock.calls[0]!;
+    const embed = reply.embeds?.[0]?.toJSON();
+    return [reply.content, embed?.title, embed?.description]
+      .filter(Boolean)
+      .join("\n");
+  };
+
+  it("ยังไม่ได้รัน db:migrate บอกคำสั่งที่ต้องรัน", async () => {
+    const old = await testDb();
+    await old.execute(sql`drop table budgets`);
+    const { onInteraction } = setup({ db: old });
+    const i = budget({ category: "อาหาร", amount: "4000" });
+    await onInteraction(i);
+    expect(i.followUp.mock.calls[0][0].content).toContain("npm run db:migrate");
+  });
+  it("ตั้งงบแล้วบอกว่าเดือนนี้ใช้ไปเท่าไร", async () => {
+    const { onInteraction } = setup();
+    await onInteraction(typed("expense")({ amount: "500", category: "อาหาร" }));
+    const text = await answer({ category: "อาหาร", amount: "4,000" });
+    expect(text).toContain("ตั้งงบอาหารเดือนละ 4,000.00 บาทแล้ว");
+    expect(text).toContain("งบเดือนธันวาคม 2569");
+    expect(text).toContain("500.00 จาก 4,000.00 (12%) เหลือ 3,500.00");
+  });
+  it("ไม่ใส่อะไรเลย แสดงงบทั้งหมด", async () => {
+    await answer({ category: "อาหาร", amount: "4000" });
+    await answer({ category: "เดินทาง", amount: "๑๐๐๐" });
+    const text = await answer({});
+    expect(text).toContain("อาหาร 0.00 จาก 4,000.00");
+    expect(text).toContain("เดินทาง 0.00 จาก 1,000.00");
+  });
+  it.each(["0", "0.00", "๐"])("ใส่จำนวนเป็น %s คือยกเลิกงบ", async (amount) => {
+    await answer({ category: "อาหาร", amount: "4000" });
+    expect(await answer({ category: "อาหาร", amount })).toContain(
+      "ยกเลิกงบอาหารแล้ว",
+    );
+    expect(await answer({})).toContain("ยังไม่ได้ตั้งงบ");
+    expect(await answer({ category: "อาหาร", amount })).toContain(
+      "ไม่ได้ตั้งงบอาหารไว้",
+    );
+  });
+  it.each([
+    [{ category: "อาหาร" }, "amount"],
+    [{ amount: "4000" }, "category"],
+    [{ category: "อาหาร", amount: "เยอะ" }, "จำนวนเงิน"],
+    [{ category: "อาหาร", amount: "-5" }, "จำนวนเงิน"],
+    [{ category: "เงินออม", amount: "4000" }, "หมวดหมู่"],
+    [{ category: "toString", amount: "4000" }, "หมวดหมู่"],
+  ])("กรอก %o ไม่ครบหรือผิด บอกเหตุผลและไม่ตั้งงบ", async (options, reason) => {
+    expect(await answer(options as Record<string, string>)).toContain(reason);
+    expect(await answer({})).toContain("ยังไม่ได้ตั้งงบ");
+  });
+  it("คนอื่นหรือห้องอื่นใช้ไม่ได้", async () => {
+    const { onInteraction } = setup();
+    const set = { category: "อาหาร", amount: "4000" };
+    await onInteraction(budget(set, { user: { id: "999" } }));
+    await onInteraction(budget(set, { channelId: "333" }));
+    expect(await answer({})).toContain("ยังไม่ได้ตั้งงบ");
+  });
+});
+
 describe.each(["income", "expense"])("พิมพ์เองด้วย /%s", (name) => {
   const command = typed(name);
 
@@ -737,6 +804,24 @@ describe.each(["income", "expense"])("พิมพ์เองด้วย /%s",
       expect(i.reply).not.toHaveBeenCalled();
     }
     expect(await all()).toHaveLength(1);
+  });
+  it("ฐานข้อมูลเงียบ ไม่แน่ว่าบันทึกแล้วหรือยัง จึงให้เช็กก่อนพิมพ์ซ้ำ", async () => {
+    const silent = new Proxy(db, {
+      get: (target, key) =>
+        key === "insert"
+          ? () => {
+              throw new Error("Failed query", {
+                cause: Object.assign(new Error("หมดเวลา"), {
+                  code: "QUERY_TIMEOUT",
+                }),
+              });
+            }
+          : Reflect.get(target, key),
+    });
+    const { onInteraction } = setup({ db: silent });
+    const i = command({ amount: "100" });
+    await onInteraction(i);
+    expect(i.followUp.mock.calls[0][0].content).toContain("เช็กบนเว็บ");
   });
   it("บันทึกไม่ได้ บอกว่าไม่สำเร็จ", async () => {
     const broken = new Proxy(db, {
