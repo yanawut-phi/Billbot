@@ -15,7 +15,7 @@ import {
 } from "../lib/periods";
 import { budgetLines, budgetTitle } from "./budget";
 import { drawBars, type DrawBars } from "./chart";
-import { setState } from "./state";
+import { setState } from "../lib/state";
 
 /** ช่วงล่าสุดที่ส่งสรุปไปแล้ว */
 const LAST = "last_summary";

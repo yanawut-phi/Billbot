@@ -15,6 +15,10 @@ export function parseBaht(text: string): number | null {
   return satang > 0 ? satang : null;
 }
 
+/** "0" หรือ "0.00" ใช้เป็นคำสั่งยกเลิก ซึ่ง parseBaht ไม่รับ */
+export const isZeroBaht = (text: string) =>
+  /^\s*0+(\.0+)?\s*$/.test(arabicDigits(text));
+
 export function formatBaht(satang: number): string {
   return new Intl.NumberFormat("th-TH", {
     minimumFractionDigits: 2,

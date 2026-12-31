@@ -1,7 +1,7 @@
 import { inArray } from "drizzle-orm";
 import type { Db } from "../lib/db/client";
 import { botState } from "../lib/db/schema";
-import { setState } from "./state";
+import { setState } from "../lib/state";
 
 const CURSOR = "last_message_id";
 const INSTANCE = "active_instance";

@@ -16,9 +16,8 @@ import {
 import { EXPENSE_CATEGORIES, isExpenseCategory } from "../lib/categories";
 import { monthKey } from "../lib/dates";
 import type { Db } from "../lib/db/client";
-import { formatBaht, parseBaht } from "../lib/money";
+import { formatBaht, isZeroBaht, parseBaht } from "../lib/money";
 import { formatPeriod } from "../lib/periods";
-import { arabicDigits } from "../lib/text";
 
 const COLOR = { calm: 0x7c6cf0, near: 0xfbb315, over: 0xd9534f };
 
@@ -67,7 +66,7 @@ export function createBudgetCommand(db: Db) {
     else if (!isExpenseCategory(category)) return reject("หมวดหมู่ไม่ถูกต้อง");
     else if (amount === null)
       return reject("ใส่ amount เป็นงบต่อเดือนด้วย หรือใส่ 0 เพื่อยกเลิก");
-    else if (/^\s*0+(\.0+)?\s*$/.test(arabicDigits(amount))) {
+    else if (isZeroBaht(amount)) {
       await interaction.deferReply();
       content = (await removeBudget(db, category))
         ? `ยกเลิกงบ${category}แล้ว`

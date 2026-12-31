@@ -73,6 +73,26 @@ export const budgets = pgTable(
   (t) => [check("budgets_limit_positive", sql`${t.limitSatang} > 0`)],
 );
 
+/** รายการที่มีทุกเดือน เช่น ค่าเน็ตหรือเงินเดือน ใช้เตือนเมื่อยังไม่เห็นในระบบ */
+export const recurring = pgTable(
+  "recurring",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    name: text("name").notNull().unique(),
+    category: text("category").notNull(),
+    amountSatang: bigint("amount_satang", { mode: "number" }).notNull(),
+    /** เดือนที่ไม่มีวันนี้ใช้วันสุดท้ายของเดือน */
+    day: integer("day_of_month").notNull(),
+    /** เดือนล่าสุด ("2026-12") ที่ดูแล้วว่ามีหรือเตือนไปแล้ว */
+    handledMonth: text("handled_month").notNull(),
+  },
+  (t) => [
+    check("recurring_amount_positive", sql`${t.amountSatang} > 0`),
+    check("recurring_day_valid", sql`${t.day} between 1 and 31`),
+  ],
+);
+export type Recurring = typeof recurring.$inferSelect;
+
 export const loginFailures = pgTable(
   "login_failures",
   {

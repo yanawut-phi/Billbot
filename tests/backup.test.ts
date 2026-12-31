@@ -1,4 +1,4 @@
-import { getTableName, is } from "drizzle-orm";
+import { getTableName, is, sql } from "drizzle-orm";
 import { PgTable } from "drizzle-orm/pg-core";
 import { beforeAll, beforeEach, describe, expect, it } from "vitest";
 import {
@@ -12,6 +12,7 @@ import { setBudget } from "../lib/budgets";
 import type { Db } from "../lib/db/client";
 import * as schema from "../lib/db/schema";
 import { loadOverview } from "../lib/overview";
+import { saveRecurring } from "../lib/recurring";
 import { ingestSlip } from "../lib/slips/ingest";
 import type { SlipData } from "../lib/slips/read";
 import { saveManual } from "../lib/transactions";
@@ -50,6 +51,11 @@ async function fill(db: Db) {
     note: 'โบนัส 🎉 "ปลายปี", บรรทัด\nใหม่',
   });
   await setBudget(db, "อาหาร", 1000_00, NOW);
+  await saveRecurring(
+    db,
+    { name: "ค่าเน็ต", day: 5, amountSatang: 599_00 },
+    NOW,
+  );
   await db
     .insert(schema.botState)
     .values({ key: "last_message_id", value: "123456789012345678" });
@@ -69,6 +75,7 @@ const EMPTY = {
   processedAttachments: [],
   botState: [],
   budgets: [],
+  recurring: [],
 };
 
 describe("สำรองแล้วกู้คืน", () => {
@@ -81,6 +88,7 @@ describe("สำรองแล้วกู้คืน", () => {
     expect(restored.transactions).toHaveLength(2);
     expect(restored.processedAttachments).toHaveLength(2);
     expect(restored.budgets).toHaveLength(1);
+    expect(restored.recurring).toHaveLength(1);
     expect(await loadOverview(target, "2026-12")).toEqual(
       await loadOverview(source, "2026-12"),
     );
@@ -112,6 +120,24 @@ describe("สำรองแล้วกู้คืน", () => {
     await restoreBackup(target, { ...EMPTY, version: 1, transactions });
     expect((await readBackup(target)).transactions).toHaveLength(6000);
   });
+  it("ไฟล์จากรุ่นที่ยังไม่มีรายการประจำ ยังกู้คืนได้", async () => {
+    await fill(source);
+    const { recurring: _, ...old } = JSON.parse(await file(source));
+    const backup = parseBackup(JSON.stringify(old))!;
+    expect(await restoreBackup(target, backup)).toBe(true);
+    const restored = await readBackup(target);
+    expect(restored.transactions).toHaveLength(2);
+    expect(restored.recurring).toEqual([]);
+  });
+  it("สำรองได้ก่อนรัน db:migrate ที่เพิ่มตารางรายการประจำ", async () => {
+    const old = await testDb();
+    await old.execute(sql`drop table recurring`);
+    await send(old, "a1");
+    const backup = await readBackup(old);
+    expect(backup.transactions).toHaveLength(1);
+    expect(backup.budgets).toEqual([]);
+    expect(backup.recurring).toEqual([]);
+  });
   it("ไม่เก็บข้อมูลการล็อกอิน", async () => {
     await fill(source);
     expect(await file(source)).not.toContain("hash-ของ-ip");
@@ -134,6 +160,10 @@ describe("ไม่เขียนทับและไม่เขียนค�
       (db) => db.insert(schema.botState).values({ key: "k", value: "v" }),
     ],
     ["งบ", (db) => setBudget(db, "เดินทาง", 100, NOW)],
+    [
+      "รายการประจำ",
+      (db) => saveRecurring(db, { name: "x", day: 1, amountSatang: 1 }, NOW),
+    ],
   ])("ปลายทางมี%sอยู่แล้ว ไม่แตะอะไรเลย", async (_, add) => {
     await fill(source);
     await add(target);

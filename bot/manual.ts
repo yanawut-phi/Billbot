@@ -6,6 +6,7 @@ import {
 } from "discord.js";
 import {
   EXPENSE_CATEGORIES,
+  INCOME_CATEGORY,
   OPENING,
   OPENING_SAVINGS,
   isExpenseCategory,
@@ -22,13 +23,16 @@ import { NOTE_MAX, saveManual } from "../lib/transactions";
 import type { Reply } from "./slip-flow";
 import { txMessage } from "./ui";
 
-const INCOME: Category = "เงินเดือนและรายได้";
 type Entry = { type: TxType; category: Category };
 
 const INCOME_KINDS = new Map<string, Entry & { label: string }>([
   [
     "income",
-    { label: "รายรับ เช่น เงินเดือน", type: "income", category: INCOME },
+    {
+      label: "รายรับ เช่น เงินเดือน",
+      type: "income",
+      category: INCOME_CATEGORY,
+    },
   ],
   [
     "opening",

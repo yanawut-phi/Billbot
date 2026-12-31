@@ -44,6 +44,13 @@ export function createRooms(
       ? room(config.summaryChannelId, "DISCORD_SUMMARY_CHANNEL_ID")
       : slipChannel();
 
+  /** คนอื่นในเซิร์ฟเวอร์เห็นห้องนี้ ไม่นับเซิร์ฟเวอร์ที่มีแค่เจ้าของกับบอท */
+  const isPublic = (channel: GuildTextBasedChannel) =>
+    channel.guild.memberCount > 2 &&
+    !!channel
+      .permissionsFor(channel.guild.roles.everyone)
+      ?.has(PermissionFlagsBits.ViewChannel);
+
   function checkPermissions(
     channel: GuildTextBasedChannel,
     needed: Record<string, bigint>,
@@ -56,12 +63,7 @@ export function createRooms(
       throw new Error(
         `บอทขาดสิทธิ์ในห้อง #${channel.name}: ${missing.join(", ")}`,
       );
-    if (
-      channel.guild.memberCount > 2 &&
-      channel
-        .permissionsFor(channel.guild.roles.everyone)
-        ?.has(PermissionFlagsBits.ViewChannel)
-    ) {
+    if (isPublic(channel)) {
       console.warn(
         `คำเตือน: ทุกคนในเซิร์ฟเวอร์เห็นห้อง #${channel.name} รวมถึงข้อมูลการเงินในห้อง ควรตั้งเป็นห้องส่วนตัว`,
       );
@@ -70,6 +72,6 @@ export function createRooms(
   const canAttach = (channel: GuildTextBasedChannel) =>
     channel.permissionsFor(client.user!)?.has(PermissionFlagsBits.AttachFiles);
 
-  return { slipChannel, summaryChannel, checkPermissions, canAttach };
+  return { slipChannel, summaryChannel, checkPermissions, canAttach, isPublic };
 }
 export type Rooms = ReturnType<typeof createRooms>;

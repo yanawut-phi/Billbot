@@ -6,8 +6,10 @@ import {
   botState,
   budgets,
   processedAttachments,
+  recurring,
   transactions,
 } from "./db/schema";
+import { isTableMissing } from "./errors";
 
 /** ทุกตารางยกเว้น login_failures ซึ่งใช้แค่จำกัดการเดารหัสผ่านใน 15 นาที */
 export const BACKUP_TABLES = {
@@ -15,6 +17,7 @@ export const BACKUP_TABLES = {
   processedAttachments,
   botState,
   budgets,
+  recurring,
 };
 type Rows = {
   [
@@ -64,6 +67,19 @@ const backupSchema = z.strictObject({
       alertedLevel: z.int(),
     }),
   ),
+  // ไฟล์จากรุ่นก่อนไม่มีตารางนี้
+  recurring: z
+    .array(
+      z.strictObject({
+        id: z.guid(),
+        name: text,
+        category: text,
+        amountSatang: satang,
+        day: z.int().min(1).max(31),
+        handledMonth: z.string().regex(/^20\d{2}-(0[1-9]|1[0-2])$/),
+      }),
+    )
+    .default([]),
 }) satisfies z.ZodType<Backup>;
 
 /** อ่านทุกตารางจากจังหวะเดียวกัน แม้บอทกำลังบันทึกอยู่ */
@@ -75,6 +91,13 @@ export const readBackup = (db: Db): Promise<Backup> =>
       processedAttachments: await tx.select().from(processedAttachments),
       botState: await tx.select().from(botState),
       budgets: await tx.select().from(budgets),
+      // ต้องสำรองได้ก่อนรัน db:migrate ซึ่งเป็นตอนที่ควรสำรองที่สุด transaction ย่อยกันไม่ให้ตารางอื่นอ่านไม่ได้ไปด้วย
+      recurring: await tx
+        .transaction((t) => t.select().from(recurring))
+        .catch((error: unknown) => {
+          if (isTableMissing(error)) return [];
+          throw error;
+        }),
     }),
     { isolationLevel: "repeatable read", accessMode: "read only" },
   );
@@ -96,7 +119,7 @@ export const restoreBackup = (db: Db, backup: Backup): Promise<boolean> =>
   db.transaction(async (tx) => {
     // กันบอทที่เพิ่งเปิดเขียนแทรกระหว่างตรวจกับเขียน
     await tx.execute(
-      sql`lock table ${transactions}, ${processedAttachments}, ${botState}, ${budgets} in exclusive mode`,
+      sql`lock table ${transactions}, ${processedAttachments}, ${botState}, ${budgets}, ${recurring} in exclusive mode`,
     );
     for (const table of Object.values(BACKUP_TABLES))
       if (await tx.$count(table)) return false;

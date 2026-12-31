@@ -13,6 +13,7 @@ import { createBot } from "../bot/app";
 import type { Db } from "../lib/db/client";
 import type { SlipData } from "../lib/slips/read";
 import { setBudget } from "../lib/budgets";
+import { saveRecurring } from "../lib/recurring";
 import { listTransactions, saveManual } from "../lib/transactions";
 import { clearDb, slip, testDb } from "./helpers";
 
@@ -84,6 +85,8 @@ function open(
     /** ตั้งห้องสรุปไว้ และสิทธิ์ที่ขาดในห้องนั้น */
     summary?: boolean;
     summaryDenied?: bigint;
+    /** ทุกคนในเซิร์ฟเวอร์เห็นห้องสรุป */
+    publicSummary?: boolean;
   } = {},
 ) {
   let n = 0;
@@ -127,7 +130,8 @@ function open(
     isTextBased: () => true,
     isDMBased: () => false,
     permissionsFor: (who: unknown) => ({
-      has: (flag: bigint) => who !== EVERYONE && flag !== over.summaryDenied,
+      has: (flag: bigint) =>
+        who === EVERYONE ? !!over.publicSummary : flag !== over.summaryDenied,
     }),
     guild: channel.guild,
     send: vi.fn(async (_: any) => ({})),
@@ -196,6 +200,7 @@ describe("เริ่มบอท", () => {
       "income",
       "expense",
       "budget",
+      "recurring",
     ]);
     const category = commands[2]
       .toJSON()
@@ -405,7 +410,13 @@ describe("ห้องสรุป", () => {
       toFake: ["Date", "setInterval", "clearInterval"],
     });
   const sent = (bot: ReturnType<typeof open>) =>
-    bot.summary.mock.calls.map(([body]) => body.embeds[0].toJSON());
+    bot.summary.mock.calls
+      .filter(([body]) => body.embeds)
+      .map(([body]) => body.embeds[0].toJSON());
+  const backups = (bot: ReturnType<typeof open>) =>
+    bot.summary.mock.calls
+      .map(([body]) => body)
+      .filter((body) => /สำรอง/.test(body.content));
 
   it("ข้ามเที่ยงคืนแล้วส่งสรุปของวันที่เพิ่งจบเอง ครั้งเดียว", async () => {
     clock("2026-12-30T23:57");
@@ -506,6 +517,80 @@ describe("ห้องสรุป", () => {
     await vi.advanceTimersByTimeAsync(4 * 60_000);
     expect(sent(bot)).toHaveLength(1);
   });
+  it("เตือนรายการประจำต่อจากสรุปเมื่อข้ามวันครบกำหนด", async () => {
+    clock("2026-12-30T23:57");
+    await saveRecurring(
+      db,
+      { name: "ค่าเน็ต", day: 30, amountSatang: 599_00 },
+      new Date(),
+    );
+    const bot = open({ summary: true });
+    await bot.ready();
+    await vi.waitFor(() => expect(backups(bot)).toHaveLength(1));
+    expect(sent(bot)).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(4 * 60_000);
+    await vi.waitFor(() => expect(sent(bot)).toHaveLength(3));
+    await vi.advanceTimersByTimeAsync(10 * 60_000);
+    await bot.stop(0);
+    expect(sent(bot).map((e) => e.title)).toEqual([
+      "สรุปวันที่ 29 ธันวาคม 2569",
+      "สรุปวันที่ 30 ธันวาคม 2569",
+      "ยังไม่เห็นรายการประจำ: ค่าเน็ต",
+    ]);
+  });
+  it("ส่งไฟล์สำรองต่อจากสรุป และส่งอีกเมื่อข้ามไปวันจันทร์", async () => {
+    clock("2027-01-03T23:57");
+    const bot = open({ summary: true });
+    await bot.ready();
+    await vi.waitFor(() => expect(backups(bot)).toHaveLength(1));
+    expect(bot.summary.mock.calls[0]![0].embeds).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(4 * 60_000);
+    await vi.waitFor(() => expect(backups(bot)).toHaveLength(2));
+    await bot.stop(0);
+    expect(backups(bot).map((b) => b.files[0].name)).toEqual([
+      "slips-2027-01-03.json",
+      "slips-2027-01-04.json",
+    ]);
+    expect(bot.slipRoom).not.toHaveBeenCalled();
+  });
+  it.each([
+    [
+      "ทุกคนในเซิร์ฟเวอร์เห็นห้องสรุป",
+      { publicSummary: true, memberCount: 3 },
+      "ส่วนตัว",
+    ],
+    [
+      "บอทแนบไฟล์ในห้องสรุปไม่ได้",
+      { summaryDenied: PermissionFlagsBits.AttachFiles },
+      "Attach Files",
+    ],
+  ])("%s ไม่ส่งไฟล์สำรอง แต่บอกวิธีแก้", async (_, over, hint) => {
+    clock("2026-12-31T08:00");
+    const bot = open({ summary: true, ...over });
+    await bot.ready();
+    await vi.waitFor(() => expect(backups(bot)).toHaveLength(1));
+    await bot.stop(0);
+    expect(backups(bot)[0].files).toBeUndefined();
+    expect(backups(bot)[0].content).toContain(hint);
+    expect(sent(bot)).toHaveLength(1);
+  });
+  it("ส่งไฟล์สำรองไม่สำเร็จ บอกใน log โดยไม่ส่งสรุปซ้ำ", async () => {
+    clock("2026-12-31T08:00");
+    const bot = open({ summary: true });
+    bot.summary.mockImplementation(async (body: any) => {
+      if (!body.embeds) throw new Error("แนบไม่ได้");
+      return {};
+    });
+    await bot.ready();
+    await vi.waitFor(() =>
+      expect(lines.join("\n")).toContain(
+        "ส่งไฟล์สำรองไม่สำเร็จ จะลองใหม่ใน 30",
+      ),
+    );
+    await bot.stop(0);
+    expect(sent(bot)).toHaveLength(1);
+    expect(bot.proc.exitCode).toBe(0);
+  });
   it("ไม่ได้ตั้งห้องสรุป บอทยังทำงาน และบอกวิธีเปิดใช้", async () => {
     const bot = open();
     await bot.ready();
@@ -518,7 +603,9 @@ describe("ห้องสรุป", () => {
 
 describe("เตือนงบ", () => {
   const titles = (send: any): string[] =>
-    send.mock.calls.map(([body]: any) => body.embeds[0].toJSON().title);
+    send.mock.calls
+      .filter(([body]: any) => body.embeds)
+      .map(([body]: any) => body.embeds[0].toJSON().title);
   const alerts = (send: any) => titles(send).filter((t) => /งบ/.test(t));
   beforeEach(() => {
     vi.useFakeTimers({

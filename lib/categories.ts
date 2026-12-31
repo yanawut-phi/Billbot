@@ -14,6 +14,8 @@ const OWN_MONEY = new Map<string, Effect>([
 ]);
 const NO_EFFECT: Effect = { ready: 0, saved: 0 };
 
+export const INCOME_CATEGORY = "เงินเดือนและรายได้";
+
 export const CATEGORIES = [
   "อาหาร",
   "เดินทาง",
@@ -23,7 +25,7 @@ export const CATEGORIES = [
   "สุขภาพ",
   "บันเทิง",
   "การศึกษา",
-  "เงินเดือนและรายได้",
+  INCOME_CATEGORY,
   "โอนให้คนอื่น",
   SAVINGS,
   WITHDRAWAL,
@@ -35,10 +37,12 @@ export type Category = (typeof CATEGORIES)[number];
 
 /** หมวดที่ให้ AI เลือก ไม่มีหมวดของเงินตัวเอง เพราะ AI ไม่รู้ว่าบัญชีไหนเป็นของเจ้าของ */
 export const SLIP_CATEGORIES = CATEGORIES.filter((c) => !OWN_MONEY.has(c));
+export const isSlipCategory = (v: string): v is Category =>
+  (SLIP_CATEGORIES as readonly string[]).includes(v);
 
 /** หมวดของรายจ่าย ใช้กับ /expense และ /budget */
 export const EXPENSE_CATEGORIES = SLIP_CATEGORIES.filter(
-  (c) => c !== "เงินเดือนและรายได้",
+  (c) => c !== INCOME_CATEGORY,
 );
 export const isExpenseCategory = (v: string): v is Category =>
   (EXPENSE_CATEGORIES as readonly string[]).includes(v);

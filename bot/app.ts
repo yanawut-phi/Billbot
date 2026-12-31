@@ -16,6 +16,7 @@ import { Inbox, PAGE_SIZE, Retrier } from "./inbox";
 import { manualCommandDefinitions } from "./manual";
 import { SerialQueue } from "./queue";
 import { createRooms, TO_READ_SLIPS } from "./rooms";
+import { recurringCommandDefinition } from "./recurring";
 import { createSummaryClock } from "./summary-clock";
 
 export type BotDeps = {
@@ -181,6 +182,7 @@ export function createBot({
             slipCommandDefinition,
             ...manualCommandDefinitions,
             budgetCommandDefinition,
+            recurringCommandDefinition,
           ],
           config.guildId,
         );

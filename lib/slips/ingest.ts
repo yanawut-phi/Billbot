@@ -1,16 +1,19 @@
 import { createHash } from "node:crypto";
-import { and, eq } from "drizzle-orm";
+import { and, eq, inArray, like } from "drizzle-orm";
 import { bangkokDate, isPlausibleDate } from "../dates";
 import type { Db } from "../db/client";
 import {
+  botState,
   processedAttachments,
   transactions,
   type Transaction,
 } from "../db/schema";
 import { parseBaht } from "../money";
 import { cleanText } from "../text";
-import { isManual, NOTE_MAX } from "../transactions";
+import { setState } from "../state";
+import { getTransaction, isManual, NOTE_MAX } from "../transactions";
 import { SAVINGS } from "../categories";
+import { recallCategory } from "../category-memory";
 import { classify } from "./names";
 import type { SlipData, SlipImage, SlipReader } from "./read";
 
@@ -26,7 +29,13 @@ export type IngestInput = {
 };
 
 export type IngestResult =
-  | { kind: "saved"; tx: Transaction; dateGuessed: boolean }
+  | {
+      kind: "saved";
+      tx: Transaction;
+      dateGuessed: boolean;
+      /** ใช้หมวดที่เจ้าของเคยแก้ให้ผู้รับคนนี้ แทนหมวดที่ AI เลือก */
+      remembered: boolean;
+    }
   | { kind: "duplicate"; tx: Transaction }
   | { kind: "not_slip" }
   /** รูปนี้เคยอ่านแล้ว มี tx ถ้ารอบนั้นบันทึกเป็นรายการและยังไม่ถูกลบ */
@@ -112,6 +121,45 @@ function dedupeKey(
     : `data:${amount}:${when}:${sender ?? ""}:${receiver ?? ""}`;
 }
 
+const QR = "qr:";
+
+/** จอง QR ให้รายการนี้ คืนรายการเดิมถ้า QR เดียวกันเคยบันทึกแล้วและยังไม่ถูกลบ */
+async function claimQr(
+  db: Db,
+  key: string,
+  txId: string,
+): Promise<Transaction | undefined> {
+  // แทรกก่อนอ่าน ถ้าใบเดียวกันเข้ามาพร้อมกัน ใบหลังจะรอจนใบแรกบันทึกเสร็จ
+  const claimed = await db
+    .insert(botState)
+    .values({ key, value: txId })
+    .onConflictDoNothing()
+    .returning();
+  if (claimed.length) return undefined;
+  const [row] = await db.select().from(botState).where(eq(botState.key, key));
+  const tx = row && (await getTransaction(db, row.value));
+  if (!tx) await setState(db, key, txId);
+  return tx;
+}
+
+/** รายการไหนบ้างที่รู้ QR แล้ว */
+async function idsWithQr(db: Db, txs: Transaction[]): Promise<Set<string>> {
+  if (!txs.length) return new Set();
+  const known = await db
+    .select({ txId: botState.value })
+    .from(botState)
+    .where(
+      and(
+        like(botState.key, `${QR}%`),
+        inArray(
+          botState.value,
+          txs.map((tx) => tx.id),
+        ),
+      ),
+    );
+  return new Set(known.map((row) => row.txId));
+}
+
 export async function ingestSlip(
   db: Db,
   read: SlipReader,
@@ -157,17 +205,14 @@ export async function ingestSlip(
 
   const printedDate = slipDate(slip, input.sentAt);
   const occurredAt = printedDate ?? input.sentAt;
+  const qrReference = cleanText(slip.qrReference, 100);
+  const qrKey = qrReference && `${QR}${qrReference}`;
   const reference = cleanText(slip.reference, 100);
   const senderName = cleanText(slip.sender.name, 200);
   const receiverName = cleanText(slip.receiver.name, 200);
   const type = classify(senderName, receiverName, input.ownerNames);
-  const key = dedupeKey(
-    reference,
-    amountSatang,
-    occurredAt,
-    senderName,
-    receiverName,
-  );
+  const keyWith = (ref: string | null) =>
+    dedupeKey(ref, amountSatang, occurredAt, senderName, receiverName);
 
   return db.transaction(async (t): Promise<IngestResult> => {
     // จองรูปก่อน ถ้ามีอีกงานอ่านรูปเดียวกันอยู่ จะมีแค่งานเดียวที่ได้บันทึก
@@ -186,10 +231,15 @@ export async function ingestSlip(
         .update(processedAttachments)
         .set({ outcome: "duplicate" })
         .where(eq(processedAttachments.attachmentId, attachmentId));
+      if (qrKey) await setState(t, qrKey, tx.id);
       return { kind: "duplicate", tx };
     };
 
-    const candidates = await t
+    const id = transactionId(attachmentId);
+    const sameQr = qrKey && (await claimQr(t, qrKey, id));
+    if (sameQr) return duplicate(sameQr);
+
+    const similar = await t
       .select()
       .from(transactions)
       .where(
@@ -198,6 +248,9 @@ export async function ingestSlip(
           printedDate ? eq(transactions.occurredAt, printedDate) : undefined,
         ),
       );
+    // QR ของใบนี้ยังไม่เคยเจอ รายการที่รู้ QR แล้วจึงเป็นคนละใบแน่นอน แม้อย่างอื่นจะตรงกันหมด
+    const known = qrKey ? await idsWithQr(t, similar) : new Set<string>();
+    const candidates = similar.filter((tx) => !known.has(tx.id));
     // เวลาที่อ่านไม่ออกถูกแทนด้วย 00:00 หรือเวลาที่ส่ง จึงใช้ยืนยันว่าเป็นใบเดียวกันไม่ได้
     const timePrinted =
       printedDate !== null && slip.hour !== null && slip.minute !== null;
@@ -211,10 +264,20 @@ export async function ingestSlip(
       );
     if (twin) return duplicate(twin);
 
+    const printedKey = keyWith(reference);
+    const key = similar.some(
+      (tx) => known.has(tx.id) && tx.dedupeKey === printedKey,
+    )
+      ? keyWith(qrReference)
+      : printedKey;
+    const remembered =
+      type === "expense" || type === "pending"
+        ? await recallCategory(t, receiverName)
+        : null;
     const [tx] = await t
       .insert(transactions)
       .values({
-        id: transactionId(attachmentId),
+        id,
         type,
         amountSatang,
         occurredAt,
@@ -223,14 +286,20 @@ export async function ingestSlip(
         receiverName,
         receiverBank: cleanText(slip.receiver.bank, 100),
         reference,
-        category: type === "transfer" ? SAVINGS : slip.category,
+        category: type === "transfer" ? SAVINGS : (remembered ?? slip.category),
         note: cleanText(input.note, NOTE_MAX) ?? cleanText(slip.memo, NOTE_MAX),
         messageUrl: input.messageUrl,
         dedupeKey: key,
       })
       .onConflictDoNothing({ target: transactions.dedupeKey })
       .returning();
-    if (tx) return { kind: "saved", tx, dateGuessed: printedDate === null };
+    if (tx)
+      return {
+        kind: "saved",
+        tx,
+        dateGuessed: printedDate === null,
+        remembered: remembered !== null,
+      };
     const [existing] = await t
       .select()
       .from(transactions)

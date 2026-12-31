@@ -41,16 +41,17 @@ const SIGN: Record<TxType, string> = {
 };
 
 /** maskedLink กันข้อความบนสลิปกลายเป็นลิงก์ที่ซ่อนปลายทาง */
-const plain = (text: string) => escapeMarkdown(text, { maskedLink: true });
+export const plain = (text: string) =>
+  escapeMarkdown(text, { maskedLink: true });
 const party = (name: string | null, bank: string | null) =>
   plain([name ?? "ไม่ทราบชื่อ", bank].filter(Boolean).join(" · ")).slice(
     0,
     1000,
   );
 
-const button = (id: string, label: string, style: ButtonStyle) =>
+export const button = (id: string, label: string, style: ButtonStyle) =>
   new ButtonBuilder().setCustomId(id).setLabel(label).setStyle(style);
-const row = (...buttons: ButtonBuilder[]) =>
+export const row = (...buttons: ButtonBuilder[]) =>
   new ActionRowBuilder<ButtonBuilder>().addComponents(buttons);
 
 /** ชื่อบนสลิปเป็นเจ้าของทั้งสองฝั่ง บอทจึงไม่รู้ว่าเงินเข้าหรือออกจากบัญชีออม ให้เจ้าของสลับเองได้ */

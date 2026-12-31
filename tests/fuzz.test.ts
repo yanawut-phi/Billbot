@@ -5,11 +5,13 @@ import { SLIP_CATEGORIES } from "../lib/categories";
 import { toCsv } from "../lib/csv";
 import { formatDateInput, parseDateInput } from "../lib/dates";
 import type { Db } from "../lib/db/client";
+import { interpretMail } from "../lib/mail/check";
 import { formatBaht, parseBaht } from "../lib/money";
 import { ingestSlip, SlipUnreadableError } from "../lib/slips/ingest";
 import { cleanText } from "../lib/text";
 import { listTransactions } from "../lib/transactions";
 import { slip, testDb } from "./helpers";
+import { OWNER, scbOut } from "./mails";
 
 /** สุ่มด้วยเมล็ดคงที่ ผลจึงเหมือนเดิมทุกครั้งและทำซ้ำได้เมื่อไม่ผ่าน */
 function randomizer(seed: number) {
@@ -130,4 +132,110 @@ describe("สลิปมั่ว", () => {
     for (const row of rows) expect(row.amountSatang).toBeGreaterThan(0);
     expect(toCsv(rows).split("\r\n")).toHaveLength(rows.length + 2);
   }, 30_000);
+});
+
+describe("อีเมลธนาคาร", () => {
+  const thaiDigits = (text: string) =>
+    text.replace(/\d/g, (d) => String.fromCharCode(0x0e50 + Number(d)));
+
+  it("ทุกการจัดวาง รับเฉพาะยอดของรายการ ไม่รับค่าธรรมเนียมหรือยอดคงเหลือ", async () => {
+    const { int, pick } = randomizer(7);
+    for (let i = 0; i < 2_000; i++) {
+      const [amount, fee, balance] = [
+        int(1, 999),
+        int(1000, 99_999),
+        int(100_000, 99_999_999),
+      ].sort(() => int(0, 1) - 0.5) as [number, number, number];
+      const at = new Date(Date.UTC(2026, 0, 1) + int(0, 364 * 1440) * 60_000);
+      const [date, time] = formatDateInput(at).split(" ") as [string, string];
+      const [day, month, year] = date.split("/").map(Number) as [
+        number,
+        number,
+        number,
+      ];
+      const [hour, minute] = time.split(":").map(Number) as [number, number];
+      const separator = pick([" : ", ": ", "\n", " "]);
+      const field = (label: string, satang: number) =>
+        `${label}${separator}${formatBaht(satang)} ${pick(["บาท", "THB"])}`;
+      const fields = [
+        field(pick(["จำนวนเงิน", "จำนวน (บาท)", "Amount"]), amount),
+        field(pick(["ค่าธรรมเนียม", "Fee"]), fee),
+        field(pick(["ยอดเงินคงเหลือ", "Available balance"]), balance),
+      ].sort(() => int(0, 1) - 0.5);
+      const text = `${fields.join(pick(["\n", "", " "]))}\nวันเวลา ${date} - ${time}`;
+      const ask = (satang: number) =>
+        interpretMail(
+          {
+            ...scbOut.mail,
+            receivedAt: new Date(at.getTime() + int(0, 90) * 60_000),
+            text: pick([text, thaiDigits(text)]),
+          },
+          async () => ({
+            ...scbOut.answer,
+            amount: formatBaht(satang),
+            day,
+            month,
+            year,
+            hour,
+            minute,
+          }),
+          OWNER,
+        );
+      expect(await ask(amount), text).toMatchObject({
+        amountSatang: amount,
+        occurredAt: at,
+        timeGuessed: false,
+      });
+      for (const wrong of [fee, balance, amount + 1])
+        expect(await ask(wrong), text).toMatchObject({ kind: "unreadable" });
+    }
+  });
+
+  it("เนื้อหาและคำตอบมั่วไม่ทำให้พัง และไม่ช้าเมื่ออีเมลยาวผิดปกติ", async () => {
+    const { int, pick } = randomizer(11);
+    const junk = (max: number) =>
+      Array.from({ length: int(0, max) }, () => pick(CHARS)).join("");
+    const number = () => pick([null, int(-5, 70), int(0, 9999)]);
+    for (let i = 0; i < 2_000; i++) {
+      const result = await interpretMail(
+        { ...scbOut.mail, subject: junk(20), text: junk(200) },
+        async () => ({
+          is_transaction: true,
+          several: false,
+          direction: pick(["in", "out", null] as const),
+          amount: pick([null, junk(8), "1.00"]),
+          day: number(),
+          month: number(),
+          year: number(),
+          hour: number(),
+          minute: number(),
+          own_account: junk(10),
+          counterparty: { account: junk(10), name: junk(10), bank: junk(10) },
+          reference: junk(10),
+          category: "อื่นๆ",
+        }),
+        OWNER,
+      );
+      if (result.kind !== "transaction") continue;
+      expect(result.amountSatang).toBeGreaterThan(0);
+      expect(result.occurredAt.getTime()).not.toBeNaN();
+    }
+    const started = performance.now();
+    for (const piece of [
+      "1",
+      "1,",
+      "(บาท) ",
+      " ",
+      "$ ",
+      "30/12/",
+      "ธ.ค. ",
+      "\n",
+    ])
+      await interpretMail(
+        { ...scbOut.mail, text: piece.repeat(20_000 / piece.length) },
+        async () => scbOut.answer,
+        OWNER,
+      );
+    expect(performance.now() - started).toBeLessThan(2_000);
+  });
 });

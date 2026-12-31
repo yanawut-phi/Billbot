@@ -1,5 +1,5 @@
-import type { Db } from "../lib/db/client";
-import { botState } from "../lib/db/schema";
+import type { Db } from "./db/client";
+import { botState } from "./db/schema";
 
 /** จำค่าของบอทไว้ในฐานข้อมูล ปิดแล้วเปิดใหม่จึงทำต่อจากเดิมได้ */
 export async function setState(

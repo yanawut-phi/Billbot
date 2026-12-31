@@ -16,6 +16,7 @@ import {
   SAVINGS,
   WITHDRAWAL,
 } from "../lib/categories";
+import { rememberCategory } from "../lib/category-memory";
 import { parseDateInput } from "../lib/dates";
 import type { Db } from "../lib/db/client";
 import { isDatabaseSilent, isTableMissing } from "../lib/errors";
@@ -33,12 +34,14 @@ import type { Config } from "./config";
 import { parseCustomId } from "./custom-id";
 import { createManualCommands } from "./manual";
 import type { SerialQueue } from "./queue";
+import { createRecurringCommand, recordRecurring } from "./recurring";
 import type { Reply, SlipFlow } from "./slip-flow";
-import { confirmDelete, editModal, txMessage } from "./ui";
+import { confirmDelete, editModal, plain, txMessage } from "./ui";
 
 export type InteractionDeps = {
   db: Db;
-  config: Pick<Config, "ownerId" | "channelId">;
+  config: Pick<Config, "ownerId" | "channelId"> &
+    Partial<Pick<Config, "summaryChannelId">>;
   queue: SerialQueue;
   slipChannel: () => Promise<Pick<GuildTextBasedChannel, "send" | "messages">>;
   logError: (error: unknown) => void;
@@ -70,6 +73,10 @@ export function createInteractions(deps: InteractionDeps, flow: SlipFlow) {
     });
   const manualCommand = createManualCommands(db, deliver, logError);
   const budgetCommand = createBudgetCommand(db);
+  const recurringCommand = createRecurringCommand(
+    db,
+    !!config.summaryChannelId,
+  );
 
   async function onCommand(
     interaction: ChatInputCommandInteraction,
@@ -84,6 +91,8 @@ export function createInteractions(deps: InteractionDeps, flow: SlipFlow) {
     if (interaction.commandName === "slip") await slipCommand(interaction);
     else if (interaction.commandName === "budget")
       await budgetCommand(interaction);
+    else if (interaction.commandName === "recurring")
+      await recurringCommand(interaction);
     else await manualCommand(interaction);
   }
 
@@ -180,6 +189,8 @@ export function createInteractions(deps: InteractionDeps, flow: SlipFlow) {
     switch (action?.kind) {
       case "retry":
         return onRetry(interaction, action.messageId, action.attachmentId);
+      case "recurring":
+        return recordRecurring(db, interaction, action);
       case "edit": {
         // หน้าต่างแก้ไขต้องเปิดภายใน 3 วินาที จึง defer ก่อนไม่ได้
         const tx = await getTransaction(db, action.txId);
@@ -261,13 +272,29 @@ export function createInteractions(deps: InteractionDeps, flow: SlipFlow) {
 
     await interaction.deferUpdate();
     const note = cleanText(fields.getTextInputValue("note"), NOTE_MAX);
-    const tx = await reviseTransaction(db, action.txId, (current) => ({
-      ...reconcile({ type, category }, current),
-      amountSatang,
-      occurredAt,
-      note,
-    }));
-    await interaction.editReply(tx ? txMessage(tx) : GONE);
+    // แก้และจำใน transaction เดียวกัน ถ้าจำไม่สำเร็จ กดบันทึกซ้ำจะยังเห็นว่าหมวดเปลี่ยน
+    const { tx, learned } = await db.transaction(async (t) => {
+      let picked = false;
+      const tx = await reviseTransaction(t, action.txId, (current) => {
+        picked = category !== current.category;
+        return {
+          ...reconcile({ type, category }, current),
+          amountSatang,
+          occurredAt,
+          note,
+        };
+      });
+      return { tx, learned: !!tx && picked && (await rememberCategory(t, tx)) };
+    });
+    if (!tx) return void (await interaction.editReply(GONE));
+    await interaction.editReply(
+      txMessage(
+        tx,
+        learned
+          ? `จำแล้ว ครั้งหน้าที่จ่ายให้ ${plain(tx.receiverName!)} จะใช้หมวด${tx.category}`
+          : undefined,
+      ),
+    );
   }
 
   async function route(interaction: Interaction): Promise<void> {

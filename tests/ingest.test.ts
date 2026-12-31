@@ -110,6 +110,96 @@ describe("บันทึกสลิป", () => {
       expect(await listTransactions(db, {})).toHaveLength(1);
     },
   );
+  describe("มีเลขอ้างอิงจาก QR", () => {
+    const count = async () => (await listTransactions(db, {})).length;
+
+    it("AI อ่านเลขไม่ออก แต่ QR บอกว่าคนละใบ บันทึกทั้งสองใบ", async () => {
+      await add("a1", { reference: "AAA", qrReference: "Q1" });
+      const other = await add("a2", { reference: null, qrReference: "Q2" });
+      expect(other.kind).toBe("saved");
+      expect(await count()).toBe(2);
+    });
+    it.each([[null], ["รหัสลูกค้า-01"]])(
+      "เลขที่พิมพ์เหมือนกัน (%s) แต่ QR บอกว่าคนละใบ บันทึกทั้งสองใบ",
+      async (reference) => {
+        await add("a1", { reference, qrReference: "Q1" });
+        expect((await add("a2", { reference, qrReference: "Q2" })).kind).toBe(
+          "saved",
+        );
+        expect((await add("a3", { reference, qrReference: "Q2" })).kind).toBe(
+          "duplicate",
+        );
+        expect((await add("a4", { reference })).kind).toBe("duplicate");
+        expect(await count()).toBe(2);
+      },
+    );
+    it("ใบเก่าที่ AI อ่านเลขไม่ออก ส่งใหม่แล้วยังอ่านไม่ออกแต่มี QR ยังนับว่าซ้ำ", async () => {
+      await add("a1", { reference: null });
+      const again = { reference: null, qrReference: "Q1" };
+      expect((await add("a2", again)).kind).toBe("duplicate");
+    });
+    it("รอบแรกมีแต่ QR รอบหลังมีแต่เลขที่พิมพ์ ยังกันซ้ำแบบเดิม", async () => {
+      await add("a1", { reference: null, qrReference: "Q1" });
+      expect((await add("a2", { reference: "AAA" })).kind).toBe("duplicate");
+    });
+    it("AI อ่านเลขเพี้ยนใกล้กันจนเหมือนใบเดิม แต่ QR บอกว่าคนละใบ", async () => {
+      await add("a1", {
+        reference: "202612306AbcuibilFEEMMfRx",
+        qrReference: "Q1",
+      });
+      const other = {
+        reference: "202612306AbcuibilFEEMMfRy",
+        qrReference: "Q2",
+      };
+      expect((await add("a2", other)).kind).toBe("saved");
+    });
+    it.each<[string, Partial<SlipData>]>([
+      ["เลขอ้างอิง", { reference: null }],
+      ["เลขอ้างอิงเป็นอีกเลข", { reference: "ZZZZZZZZZZZZ99" }],
+      ["วันที่", { day: null }],
+      ["เวลา", { hour: 3 }],
+      ["ยอดเงิน", { amount: "1,250.60" }],
+    ])("ใบเดิมที่รอบหลังอ่าน%sผิด ยังรู้ว่าซ้ำ", async (_, over) => {
+      const saved = await add("a1", { qrReference: "Q1" });
+      if (saved.kind !== "saved") throw new Error(saved.kind);
+      expect(await add("a2", { qrReference: "Q1", ...over })).toMatchObject({
+        kind: "duplicate",
+        tx: { id: saved.tx.id },
+      });
+      expect(await count()).toBe(1);
+    });
+    it("ใบที่บันทึกก่อนมีการอ่าน QR ยังกันซ้ำแบบเดิม แล้วจำ QR ไว้", async () => {
+      await add("a1", { reference: "AAA" });
+      const again = { reference: null, qrReference: "Q1" };
+      expect((await add("a2", again)).kind).toBe("duplicate");
+      expect(
+        (await add("a3", { reference: null, qrReference: "Q2" })).kind,
+      ).toBe("saved");
+      expect((await add("a4", { ...again, minute: 9 })).kind).toBe("duplicate");
+    });
+    it("รอบหลังมองไม่เห็น QR ยังกันซ้ำแบบเดิม", async () => {
+      await add("a1", { reference: "AAA", qrReference: "Q1" });
+      expect((await add("a2", { reference: null })).kind).toBe("duplicate");
+      expect((await add("a3", { reference: "AAA" })).kind).toBe("duplicate");
+    });
+    it("ลบรายการแล้วส่งใบเดิมใหม่ บันทึกได้อีกครั้ง และยังกันซ้ำต่อ", async () => {
+      const first = await add("a1", { qrReference: "Q1" });
+      if (first.kind !== "saved") throw new Error(first.kind);
+      await deleteTransaction(db, first.tx.id);
+      expect((await add("a2", { qrReference: "Q1" })).kind).toBe("saved");
+      expect((await add("a3", { qrReference: "Q1", minute: 9 })).kind).toBe(
+        "duplicate",
+      );
+    });
+    it("สองรูปของใบเดียวกันเข้ามาพร้อมกัน บันทึกครั้งเดียว", async () => {
+      const kinds = await Promise.all([
+        add("a1", { reference: "AAA", qrReference: "Q1" }),
+        add("a2", { reference: "BBB", qrReference: "Q1" }),
+      ]);
+      expect(kinds.map((r) => r.kind).sort()).toEqual(["duplicate", "saved"]);
+      expect(await count()).toBe(1);
+    });
+  });
   it.each<[string, Partial<SlipData>]>([
     ["คนละนาที", { minute: 6 }],
     ["คนละยอด", { amount: "10" }],

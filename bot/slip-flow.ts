@@ -100,9 +100,14 @@ export function createSlipFlow(deps: SlipFlowDeps) {
       case "saved":
         return txMessage(
           result.tx,
-          result.dateGuessed
-            ? "อ่านวันที่บนสลิปไม่ออก เลยใช้เวลาที่ส่งรูปแทน กดแก้ไขถ้าไม่ตรง"
-            : undefined,
+          [
+            result.dateGuessed &&
+              "อ่านวันที่บนสลิปไม่ออก เลยใช้เวลาที่ส่งรูปแทน กดแก้ไขถ้าไม่ตรง",
+            result.remembered &&
+              `ใช้หมวด${result.tx.category} ตามที่คุณเคยแก้ให้ผู้รับนี้`,
+          ]
+            .filter(Boolean)
+            .join("\n"),
         );
       case "duplicate":
         return txMessage(result.tx, "สลิปนี้บันทึกไว้แล้ว ไม่ได้บันทึกซ้ำ");

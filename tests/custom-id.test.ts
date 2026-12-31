@@ -41,6 +41,11 @@ it("แกะ id ที่สร้างเองได้ครบทุกแ
     messageId: "9",
     attachmentId: "7",
   });
+  expect(parseCustomId(customId.recurring("t", "2026-12"))).toEqual({
+    kind: "recurring",
+    id: "t",
+    month: "2026-12",
+  });
 });
 it("ปุ่มลองใหม่รุ่นแรกไม่มี id ของรูป", () =>
   expect(parseCustomId("retry:9")).toEqual({ kind: "retry", messageId: "9" }));
@@ -52,6 +57,9 @@ it.each([
   "type-gold:1",
   "type-:1",
   "toString:1",
+  "recurring:1",
+  "recurring:1:2026-13",
+  "recurring:1:2026-12-05",
 ])("ไม่รู้จัก %j", (raw) => expect(parseCustomId(raw)).toBeNull());
 it("วันของรายการนับตามเวลาไทย", () => {
   expect(dayKey(new Date("2026-12-30T16:59:59Z"))).toBe("2026-12-30");

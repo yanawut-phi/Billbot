@@ -5,6 +5,7 @@ import { createHandlers } from "../bot/handlers";
 import { SerialQueue } from "../bot/queue";
 import type { Db } from "../lib/db/client";
 import type { SlipData } from "../lib/slips/read";
+import { listRecurring } from "../lib/recurring";
 import { listTransactions } from "../lib/transactions";
 import { clearDb, slip, testDb } from "./helpers";
 
@@ -592,6 +593,131 @@ describe("ปุ่มและหน้าต่างแก้ไข", () => {
     await onInteraction(save(id, { ...other, amount: "30" }));
     expect(await only()).toMatchObject({ ...other, amountSatang: 3000 });
   });
+
+  describe("จำหมวดที่เจ้าของแก้", () => {
+    /** ส่งสลิปหนึ่งใบ แล้วคืนรายการกับข้อความที่บอทตอบ */
+    async function send(id: string, over: Partial<SlipData> = {}) {
+      const s = setup({
+        read: async () => slip({ reference: `REF${id}`, ...over }),
+      });
+      const m = message([image(id)]);
+      await s.processMessage(m);
+      const { content, embeds } = sent(m);
+      const tx = (await listTransactions(db, {})).find(
+        (t) => t.reference === `REF${id}`,
+      )!;
+      return { ...s, tx, content: content as string, embeds };
+    }
+    const HINT = "ตามที่คุณเคยแก้";
+    const fix = async (id: string, over: Partial<typeof values>) => {
+      const i = save(id, { type: "expense", amount: "20", ...over });
+      await setup().onInteraction(i);
+      return i.editReply.mock.calls[0][0].content as string;
+    };
+
+    it("แก้ครั้งเดียว ใบต่อไปของผู้รับคนเดิมใช้หมวดนั้นและบอกที่มา", async () => {
+      const first = await send("1");
+      expect(first.content).not.toContain(HINT);
+      expect(await fix(first.tx.id, { category: "บันเทิง" })).toContain(
+        "ร้านข้าวแกงป้าแดง",
+      );
+      const next = await send("2");
+      expect(next.tx.category).toBe("บันเทิง");
+      expect(next.content).toContain(HINT);
+      const other = await send("3", {
+        receiver: { name: "ร้านอื่น", bank: null },
+      });
+      expect(other.tx.category).toBe("อาหาร");
+      expect(other.content).not.toContain(HINT);
+    });
+    it("แก้อีกครั้ง ใช้หมวดล่าสุด และรายการเก่าไม่เปลี่ยน", async () => {
+      const first = await send("1");
+      await fix(first.tx.id, { category: "บันเทิง" });
+      const second = await send("2");
+      await fix(second.tx.id, { category: "เดินทาง" });
+      expect((await send("3")).tx.category).toBe("เดินทาง");
+      const [old] = (await listTransactions(db, {})).filter(
+        (t) => t.id === first.tx.id,
+      );
+      expect(old!.category).toBe("บันเทิง");
+    });
+    it("ชื่อเดิมที่ AI เว้นวรรคหรือใช้ตัวพิมพ์ต่างกัน นับเป็นคนเดียวกัน", async () => {
+      const receiver = (name: string) => ({ receiver: { name, bank: null } });
+      const first = await send("1", receiver("7-Eleven  สาขา ร่ำรวย"));
+      await fix(first.tx.id, { category: "ช้อปปิ้ง" });
+      const next = await send("2", receiver("7-ELEVEN สาขาร่\u200bํารวย"));
+      expect(next.tx.category).toBe("ช้อปปิ้ง");
+    });
+    it("แก้อย่างอื่นโดยไม่แตะหมวด ไม่จำหมวดที่ AI เดา", async () => {
+      const first = await send("1");
+      expect(await fix(first.tx.id, { category: "อาหาร" })).toBe("");
+      const next = await send("2", { category: "สุขภาพ" });
+      expect(next.tx.category).toBe("สุขภาพ");
+    });
+    it.each<[string, Partial<typeof values>]>([
+      ["เปลี่ยนเป็นรายรับ", { type: "income", category: "เงินเดือนและรายได้" }],
+      ["เปลี่ยนเป็นโอนให้ตัวเอง", { type: "transfer", category: "อื่นๆ" }],
+      ["เลือกหมวดเงินออม", { category: "เงินออม" }],
+      ["หมวดรายได้ใช้กับรายจ่ายไม่ได้", { category: "เงินเดือนและรายได้" }],
+    ])("%s ไม่จำ", async (_, over) => {
+      const first = await send("1");
+      await fix(first.tx.id, over);
+      expect((await send("2")).tx.category).toBe("อาหาร");
+    });
+    it("เปลี่ยนจากโอนให้ตัวเองเป็นรายจ่ายโดยไม่แตะหมวด ไม่จำหมวดอื่นๆ", async () => {
+      const own = { receiver: { name: "นาย สมชาย จริงใจ", bank: null } };
+      const first = await send("1", own);
+      expect(first.tx.category).toBe("เงินออม");
+      await fix(first.tx.id, { category: "เงินออม" });
+      const { rows } = (await db.execute(
+        sql`select key from bot_state where key like 'category:%'`,
+      )) as unknown as { rows: unknown[] };
+      expect(rows).toEqual([]);
+    });
+    it("ไม่ใช้กับเงินเข้าและการโอนให้ตัวเอง แม้ชื่อผู้รับเคยถูกแก้", async () => {
+      const receiver = { name: "นาย สมชาย จริงใจ", bank: null };
+      const first = await send("1", {
+        sender: { name: "ร้านอื่น", bank: null },
+        receiver,
+      });
+      expect(first.tx.type).toBe("income");
+      await fix(first.tx.id, { category: "บันเทิง" });
+      const income = await send("2", {
+        sender: { name: "ร้านอื่น", bank: null },
+        receiver,
+      });
+      expect(income.tx.category).toBe("อาหาร");
+      expect((await send("3", { receiver })).tx.category).toBe("เงินออม");
+    });
+    it("ไม่มีชื่อผู้รับหรือชื่อเป็นอักขระที่มองไม่เห็น ไม่จำ", async () => {
+      for (const [n, name] of [null, "\u200b\u200b"].entries()) {
+        const receiver = { name, bank: null };
+        const first = await send(`${n}1`, { receiver });
+        await fix(first.tx.id, { category: "บันเทิง" });
+        expect((await send(`${n}2`, { receiver })).tx.category).toBe("อาหาร");
+      }
+    });
+    it("หมวดที่จำไว้ถูกเลิกใช้แล้ว กลับไปใช้หมวดที่ AI เลือก", async () => {
+      const first = await send("1");
+      await fix(first.tx.id, { category: "บันเทิง" });
+      await db.execute(
+        sql`update bot_state set value = 'หมวดเก่า' where key like 'category:%'`,
+      );
+      expect((await send("2")).tx.category).toBe("อาหาร");
+    });
+    it("จำไม่สำเร็จ การแก้ไขไม่ค้างครึ่งเดียว", async () => {
+      const broken = await testDb();
+      const s = setup({ db: broken });
+      await s.processMessage(message([image("1")]));
+      const [tx] = await listTransactions(broken, {});
+      await broken.execute(sql`drop table bot_state`);
+      const i = save(tx!.id, { type: "expense", category: "บันเทิง" });
+      await s.onInteraction(i);
+      expect(i.followUp).toHaveBeenCalled();
+      expect((await listTransactions(broken, {}))[0]!.category).toBe("อาหาร");
+    });
+  });
+
   it.each([
     [{ type: "x" }, "ประเภท"],
     [{ category: "x" }, "หมวดหมู่"],
@@ -798,6 +924,127 @@ describe("/budget", () => {
     await onInteraction(budget(set, { user: { id: "999" } }));
     await onInteraction(budget(set, { channelId: "333" }));
     expect(await answer({})).toContain("ยังไม่ได้ตั้งงบ");
+  });
+});
+
+describe("/recurring", () => {
+  const recurring = typed("recurring");
+  const NET = { name: "ค่าเน็ต", amount: "599", day: "5" };
+  const answer = async (options: Record<string, string>, over = {}) => {
+    const i = recurring(options, over);
+    await setup().onInteraction(i);
+    const [reply] =
+      i.editReply.mock.calls[0] ??
+      i.followUp.mock.calls[0] ??
+      i.reply.mock.calls[0]!;
+    const embed = reply.embeds?.[0]?.toJSON();
+    return [reply.content, embed?.description].filter(Boolean).join("\n");
+  };
+  const press = async (customId: string) => {
+    const i = interaction("button", { customId });
+    await setup().onInteraction(i);
+    return i.editReply.mock.calls[0]?.[0];
+  };
+
+  it("ตั้งแล้วเห็นในรายการ และใส่ 0 คือยกเลิก", async () => {
+    const added = await answer(NET);
+    expect(added).toContain("ตั้งค่าเน็ตแล้ว");
+    await answer({
+      name: "เงินเดือน",
+      amount: "28,000",
+      day: "๒๕",
+      category: "เงินเดือนและรายได้",
+    });
+    const list = await answer({});
+    expect(list).toContain(
+      "ทุกวันที่ 5 ค่าเน็ต รายจ่าย 599.00 (บิลและค่าบริการ)",
+    );
+    expect(list).toContain("ทุกวันที่ 25 เงินเดือน รายรับ 28,000.00");
+    expect(await answer({ name: " ค่าเน็ต ", amount: "0" })).toContain(
+      "ยกเลิกค่าเน็ตแล้ว",
+    );
+    expect(await answer({ name: "ค่าเน็ต", amount: "0" })).toContain(
+      "ไม่ได้ตั้งค่าเน็ตไว้",
+    );
+    expect(await answer({})).not.toContain("ค่าเน็ต");
+  });
+  it.each([
+    [{ amount: "599", day: "5" }, "name"],
+    [{ name: "ค่าเน็ต" }, "amount"],
+    [{ name: "ค่าเน็ต", amount: "599" }, "day"],
+    [{ ...NET, amount: "เยอะ" }, "จำนวนเงิน"],
+    [{ ...NET, day: "0" }, "1 ถึง 31"],
+    [{ ...NET, day: "32" }, "1 ถึง 31"],
+    [{ ...NET, day: "5.5" }, "1 ถึง 31"],
+    [{ ...NET, category: "เงินออม" }, "หมวดหมู่"],
+    [{ ...NET, name: " \u0000 " }, "name"],
+  ])("กรอก %o ไม่ครบหรือผิด บอกเหตุผลและไม่บันทึก", async (options, reason) => {
+    expect(await answer(options as Record<string, string>)).toContain(reason);
+    expect(await answer({})).toContain("ยังไม่ได้ตั้ง");
+  });
+  it("ไม่ได้ตั้งห้องสรุป บอกว่าจะไม่เตือน", async () => {
+    expect(await answer(NET)).toContain("DISCORD_SUMMARY_CHANNEL_ID");
+  });
+  it("ชื่อยาวและมีหลายสิบรายการ ยังแสดงได้ไม่เกินที่ Discord รับ", async () => {
+    for (let n = 0; n < 60; n++)
+      await answer({ ...NET, name: `${n}${"ก".repeat(100)}` });
+    const list = await answer({});
+    expect(list).toMatch(/\nและอีก \d+ รายการ$/);
+    expect(list.length).toBeLessThanOrEqual(4096);
+  }, 20_000);
+  it("คนอื่นหรือห้องอื่นใช้ไม่ได้", async () => {
+    await answer(NET, { user: { id: "999" } });
+    await answer(NET, { channelId: "333" });
+    expect(await answer({})).toContain("ยังไม่ได้ตั้ง");
+  });
+  it("ยังไม่ได้รัน db:migrate บอกคำสั่งที่ต้องรัน", async () => {
+    const old = await testDb();
+    await old.execute(sql`drop table recurring`);
+    const i = recurring(NET);
+    await setup({ db: old }).onInteraction(i);
+    expect(i.followUp.mock.calls[0][0].content).toContain("npm run db:migrate");
+  });
+
+  it("กดบันทึกจากข้อความเตือนรัวๆ ได้รายการเดียว ลงวันครบกำหนด", async () => {
+    await answer(NET);
+    const [item] = await listRecurring(db);
+    const id = `recurring:${item!.id}:2026-12`;
+    const [body] = await Promise.all([press(id), press(id)]);
+    const saved = await all();
+    expect(saved).toHaveLength(1);
+    expect(saved[0]).toMatchObject({
+      type: "expense",
+      category: "บิลและค่าบริการ",
+      amountSatang: 59900,
+      occurredAt: new Date("2026-12-04T17:00:00Z"),
+      note: "ค่าเน็ต",
+    });
+    expect(buttonIds(body)).toEqual([
+      `edit:${saved[0]!.id}`,
+      `delete:${saved[0]!.id}`,
+    ]);
+    await press(`recurring:${item!.id}:2027-02`);
+    expect(await all()).toHaveLength(2);
+  });
+  it("กดบันทึกหลังยกเลิกรายการประจำแล้ว ไม่บันทึก", async () => {
+    await answer(NET);
+    const [item] = await listRecurring(db);
+    await answer({ name: "ค่าเน็ต", amount: "0" });
+    const body = await press(`recurring:${item!.id}:2026-12`);
+    expect(body.content).toContain("ยกเลิก");
+    expect(body.components).toEqual([]);
+    expect(await all()).toEqual([]);
+  });
+  it("คนอื่นกดบันทึกไม่ได้", async () => {
+    await answer(NET);
+    const [item] = await listRecurring(db);
+    await setup().onInteraction(
+      interaction("button", {
+        user: { id: "999" },
+        customId: `recurring:${item!.id}:2026-12`,
+      }),
+    );
+    expect(await all()).toEqual([]);
   });
 });
 
