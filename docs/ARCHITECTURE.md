@@ -57,6 +57,7 @@ flowchart TB
   summary --> state[bot/state]
   bot --> budget[bot/budget]
   summary --> budget
+  summary --> chart[bot/chart]
   budget --> budgets[lib/budgets]
   budgets --> client
   inbox --> state
@@ -91,7 +92,7 @@ flowchart TB
   auth --> client
 ```
 
-แผนภาพละโมดูลพื้นฐาน (`categories`, `dates`, `money`, `text`) `periods`, `chart`, `errors` และ `bot/queue` ไว้ วัดด้วย madge: 53 โมดูล ไม่มี circular dependency
+แผนภาพละโมดูลพื้นฐาน (`categories`, `dates`, `money`, `text`) `periods`, `chart`, `errors` และ `bot/queue` ไว้ วัดด้วย madge: 54 โมดูล ไม่มี circular dependency
 
 | โมดูล | หน้าที่ |
 |---|---|
@@ -100,6 +101,7 @@ flowchart TB
 | `bot/slip-flow.ts` | จากรูปจนได้คำตอบ: ดาวน์โหลด อ่าน บันทึก ตอบ |
 | `bot/interactions.ts` | รับคำสั่ง ปุ่ม และหน้าต่างแก้ไข |
 | `bot/manual.ts` | `/income` และ `/expense` บันทึกเงินที่ไม่มีสลิปและเงินที่มีอยู่เดิม |
+| `bot/chart.ts` | วาดกราฟแท่งเป็น PNG ให้ข้อความสรุป |
 | `bot/budget.ts` | คำสั่ง `/budget` และข้อความเตือนงบ |
 | `bot/custom-id.ts` | สร้างและแกะ id ของปุ่มที่เดียว |
 | `bot/handlers.ts` | ประกอบ `slip-flow` กับ `interactions` |
@@ -240,6 +242,7 @@ erDiagram
 
 ## การตัดสินใจสำคัญ
 
+- **วาดกราฟใน Discord ด้วย `next/og`:** มากับ Next.js ที่ติดตั้งอยู่แล้ว และมีฟอนต์ในตัว ผลจึงเหมือนกันทุกเครื่อง ฟอนต์นั้นไม่มีภาษาไทย ในรูปจึงมีแต่ตัวเลข ส่วนคำอธิบายอยู่ในข้อความ ใช้แรมเพิ่มราว 100 MB หลังวาดครั้งแรก
 - **ใช้ `Dockerfile` แทน `railway.json`:** Railway เลิกอ่าน `railway.json` วันที่ 1 ม.ค. 2570 และ `Dockerfile` ย้ายไปผู้ให้บริการอื่นได้ เรียก `node` ตรงๆ เพื่อให้บอทได้รับสัญญาณปิด ส่วน Vercel เลือก Next.js ก่อน `Dockerfile` จึงห้ามเปลี่ยนชื่อเป็น `Dockerfile.vercel`
 - **แยกบอทจากเว็บ:** การอ่านรูปในห้องอัตโนมัติต้องต่อ Discord ค้างไว้ ซึ่งฟังก์ชันของ Vercel ทำไม่ได้
 - **เว็บใช้สิทธิ์ฐานข้อมูลเดียวกับบอท:** แยก role ต้องตั้งค่าใน Neon และ Vercel เพิ่ม ยังไม่คุ้มสำหรับผู้ใช้คนเดียว

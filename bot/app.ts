@@ -13,6 +13,7 @@ import { describeError } from "../lib/errors";
 import type { SlipReader } from "../lib/slips/read";
 import { NOTE_MAX } from "../lib/transactions";
 import { budgetCommandDefinition, sendBudgetAlerts } from "./budget";
+import { drawBars } from "./chart";
 import type { Config } from "./config";
 import { createHandlers } from "./handlers";
 import { Inbox, PAGE_SIZE, Retrier } from "./inbox";
@@ -171,7 +172,19 @@ export function createBot({
         if (stopping || !config.summaryChannelId) return;
         const channel = await summaryChannel();
         checkPermissions(channel, TO_POST);
-        await sendSummaries(db, (body) => channel.send(body));
+        const canAttach = channel
+          .permissionsFor(client.user!)
+          ?.has(PermissionFlagsBits.AttachFiles);
+        if (!canAttach)
+          console.warn(
+            `ส่งสรุปแบบไม่มีกราฟ เพราะบอทขาดสิทธิ์ Attach Files ในห้อง #${channel.name}`,
+          );
+        await sendSummaries(
+          db,
+          (body) => channel.send(body),
+          new Date(),
+          canAttach ? drawBars : null,
+        );
       }),
     (error, delay) => {
       if (stopping) return;

@@ -4,6 +4,7 @@ import { loadBudgets, type BudgetStatus } from "../lib/budgets";
 import { dayKey } from "../lib/dates";
 import type { Db } from "../lib/db/client";
 import { botState } from "../lib/db/schema";
+import { describeError } from "../lib/errors";
 import { formatBaht } from "../lib/money";
 import { loadOverview, percentChange, type Overview } from "../lib/overview";
 import {
@@ -13,6 +14,7 @@ import {
   type PeriodUnit,
 } from "../lib/periods";
 import { budgetLines, budgetTitle } from "./budget";
+import { drawBars, type DrawBars } from "./chart";
 import { setState } from "./state";
 
 /** ช่วงล่าสุดที่ส่งสรุปไปแล้ว */
@@ -43,10 +45,37 @@ function change(now: number, was: number, before: string): string | null {
   return `${rounded > 0 ? "เพิ่มขึ้น" : "ลดลง"} ${Math.abs(rounded)}% จาก${before}`;
 }
 
-export function summaryMessage(
+const CHART_FILE = "chart.png";
+
+/** รายวันเห็นทั้งเดือนจนถึงวันนั้น เป็น null เมื่อไม่มีรายจ่ายให้วาด */
+function chartOf(key: string, o: Overview) {
+  const unit = unitOf(key);
+  const bars = o.points.map((p) => ({
+    label: String(Number(p.key.slice(-2))),
+    value: unit === "day" && p.key > key ? 0 : p.expense,
+  }));
+  if (bars.every((b) => b.value === 0)) return null;
+  const marked = unit === "day" ? key : o.peak!.key;
+  const name = `แท่งสว่างคือ ${formatPeriod(marked)}`;
+  return {
+    bars,
+    marked: o.points.findIndex((p) => p.key === marked),
+    title: `กราฟรายจ่ายแต่ละ${unit === "year" ? "เดือน" : "วัน"}`,
+    caption:
+      unit !== "day"
+        ? `${name} ซึ่งจ่ายมากที่สุด`
+        : o.expense > 0
+          ? name
+          : `${formatPeriod(marked)} ไม่มีรายจ่าย`,
+  };
+}
+
+/** draw เป็น null เมื่อแนบรูปในห้องนั้นไม่ได้ */
+async function summaryMessage(
   key: string,
   o: Overview,
   budgets: BudgetStatus[],
+  draw: DrawBars | null,
 ) {
   const { title, before, average } = WORDS[unitOf(key)];
   const lines = (...parts: (string | null | false)[]) =>
@@ -105,23 +134,46 @@ export function summaryMessage(
   }
   if (budgets.length)
     embed.addFields({ name: budgetTitle(key), value: budgetLines(budgets) });
-  return { embeds: [embed] };
+
+  const chart = draw && chartOf(key, o);
+  const image =
+    chart &&
+    (await draw(chart.bars, chart.marked).catch((error: unknown) => {
+      // กราฟเป็นของเสริม ต้องไม่ทำให้ยอดส่งไม่ออก
+      console.error(`วาดกราฟไม่สำเร็จ ส่งแต่ข้อความ: ${describeError(error)}`);
+      return null;
+    }));
+  if (!image) return { embeds: [embed], files: [] };
+  // Discord วางรูปไว้ล่างสุด คำอธิบายจึงต้องเป็นหัวข้อสุดท้าย
+  embed
+    .addFields({ name: chart.title, value: chart.caption })
+    .setImage(`attachment://${CHART_FILE}`);
+  return {
+    embeds: [embed],
+    files: [
+      {
+        attachment: image,
+        name: CHART_FILE,
+        description: `${chart.title} ${chart.caption}`,
+      },
+    ],
+  };
 }
 
 /** ส่งสรุปของทุกช่วงที่จบแล้วแต่ยังไม่ได้ส่ง จำทีละอัน ถ้าพลาดกลางทางรอบหน้าจึงทำต่อจากเดิม */
 export async function sendSummaries(
   db: Db,
-  send: (body: ReturnType<typeof summaryMessage>) => Promise<unknown>,
+  send: (body: Awaited<ReturnType<typeof summaryMessage>>) => Promise<unknown>,
   now = new Date(),
+  draw: DrawBars | null = drawBars,
 ): Promise<void> {
   const today = dayKey(now);
   const [last] = await db.select().from(botState).where(eq(botState.key, LAST));
   for (const key of finishedSince(last?.value ?? null, today)) {
     // งบเป็นรายเดือน จึงไม่มีในสรุปรายปี
     const budgets = unitOf(key) === "year" ? [] : await loadBudgets(db, key);
-    await send(
-      summaryMessage(key, await loadOverview(db, key, today), budgets),
-    );
+    const overview = await loadOverview(db, key, today);
+    await send(await summaryMessage(key, overview, budgets, draw));
     await setState(db, LAST, key);
   }
 }

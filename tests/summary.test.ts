@@ -136,3 +136,71 @@ describe("เนื้อหาสรุป", () => {
     expect(field(day, "จ่ายไปกับ")).toBeUndefined();
   });
 });
+
+describe("กราฟในสรุป", () => {
+  const summaries = async (now: string, draw?: any) => {
+    const sent: any[] = [];
+    await sendSummaries(
+      db,
+      async (body) => void sent.push(body),
+      on(now),
+      draw,
+    );
+    return sent.map((body) => ({ ...body, embed: body.embeds[0].toJSON() }));
+  };
+
+  it("แนบรูปในข้อความเดียวกับสรุป พร้อมบอกว่ากราฟคืออะไร", async () => {
+    await add("2026-12-30", "expense", 90, "อาหาร");
+    const [day] = await summaries("2026-12-31");
+    expect(day.files).toHaveLength(1);
+    expect(day.embed.image.url).toBe(`attachment://${day.files[0].name}`);
+    expect(day.files[0].attachment.subarray(1, 4).toString()).toBe("PNG");
+    expect(day.files[0].description).toContain("รายจ่าย");
+    expect(field(day.embed, "กราฟรายจ่ายแต่ละวัน")).toContain(
+      "30 ธันวาคม 2569",
+    );
+  });
+  it("รายวันเน้นวันนั้นและไม่รวมวันหลังจากนั้น รายเดือนเป็นวัน รายปีเป็นเดือน", async () => {
+    await add("2026-12-01", "expense", 50, "อาหาร");
+    await add("2026-12-30", "expense", 90, "อาหาร");
+    await add("2026-12-31", "expense", 70, "อาหาร");
+    await add("2026-12-31", "income", 9000, "เงินเดือนและรายได้");
+    const draw = vi.fn(async () => Buffer.from("png"));
+    await summaries("2026-12-31", draw);
+    await summaries("2027-01-01", draw);
+    const [day30, day31, month, year] = draw.mock.calls as any[];
+    const values = (call: any) => call[0].map((b: any) => b.value);
+    expect(values(day30)).toHaveLength(31);
+    expect(values(day30)[29]).toBe(90_00);
+    expect(values(day30)[30]).toBe(0);
+    expect(day30[1]).toBe(29);
+    expect(day31[1]).toBe(30);
+    // เดือนและปีเน้นแท่งที่จ่ายมากที่สุด
+    expect(values(month)[30]).toBe(70_00);
+    expect(month[1]).toBe(29);
+    expect(values(year)).toHaveLength(12);
+    expect(values(year)[11]).toBe(210_00);
+    expect(year[1]).toBe(11);
+  });
+  it("ไม่มีรายจ่ายเลย ไม่ส่งกราฟเปล่า", async () => {
+    await add("2026-12-30", "income", 90, "เงินเดือนและรายได้");
+    const [day] = await summaries("2026-12-31");
+    expect(day.files).toEqual([]);
+    expect(day.embed.image).toBeUndefined();
+    expect(field(day.embed, "กราฟรายจ่ายแต่ละวัน")).toBeUndefined();
+  });
+  it("วาดกราฟไม่ได้หรือแนบรูปไม่ได้ ยังส่งสรุปตามปกติ", async () => {
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    await add("2026-12-30", "expense", 90, "อาหาร");
+    const [failed] = await summaries("2026-12-31", async () => {
+      throw new Error("แรมไม่พอ");
+    });
+    expect(failed.files).toEqual([]);
+    expect(field(failed.embed, "รายจ่าย")).toBe("90.00");
+    expect(field(failed.embed, "กราฟรายจ่ายแต่ละวัน")).toBeUndefined();
+    expect(log.mock.calls.join()).toContain("แรมไม่พอ");
+    log.mockRestore();
+    const [denied] = await summaries("2027-01-01", null);
+    expect(denied.files).toEqual([]);
+  });
+});

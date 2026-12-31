@@ -1,0 +1,6 @@
+# npx vercel ไม่อ่าน .gitignore ไฟล์ส่วนตัวจึงต้องใส่ไว้ที่นี่ด้วย
+# ค่าที่เว็บใช้ตั้งไว้ใน Environment Variables ของ Vercel
+.env*
+/backups/
+/samples/
+*.tsbuildinfo

@@ -13,7 +13,7 @@ import { createBot } from "../bot/app";
 import type { Db } from "../lib/db/client";
 import type { SlipData } from "../lib/slips/read";
 import { setBudget } from "../lib/budgets";
-import { listTransactions } from "../lib/transactions";
+import { listTransactions, saveManual } from "../lib/transactions";
 import { clearDb, slip, testDb } from "./helpers";
 
 const OWNER = "100000000000000001";
@@ -37,7 +37,11 @@ beforeEach(async () => {
     vi.spyOn(console, level).mockImplementation(
       (...args) => void lines.push(args.join(" ")),
     );
-  vi.stubGlobal("fetch", async () => new Response(PNG));
+  // ทุกลิงก์ได้รูปสลิป ยกเว้น data: ซึ่งเป็นไฟล์ในโค้ดของตัววาดกราฟ
+  const real = fetch;
+  vi.stubGlobal("fetch", async (url: any, init: any) =>
+    String(url).startsWith("data:") ? real(url, init) : new Response(PNG),
+  );
 });
 afterEach(() => {
   vi.useRealTimers();
@@ -440,6 +444,25 @@ describe("ห้องสรุป", () => {
     expect(day.fields.find((f: any) => f.name === "รายจ่าย").value).toContain(
       "77.00",
     );
+  });
+  it.each([
+    ["มีสิทธิ์แนบไฟล์ ส่งกราฟมาด้วย", undefined, 1],
+    ["ไม่มีสิทธิ์แนบไฟล์ ส่งแต่ข้อความ", PermissionFlagsBits.AttachFiles, 0],
+  ])("%s", async (_, summaryDenied, files) => {
+    clock("2026-12-31T08:00");
+    await saveManual(db, "chart", {
+      type: "expense",
+      category: "อาหาร",
+      amountSatang: 100_00,
+      occurredAt: new Date("2026-12-30T12:00:00+07:00"),
+      note: null,
+    });
+    const bot = open({ summary: true, summaryDenied });
+    await bot.ready();
+    await vi.waitFor(() => expect(sent(bot)).toHaveLength(1), 5_000);
+    await bot.stop(0);
+    expect(bot.summary.mock.calls[0]![0].files).toHaveLength(files);
+    expect(lines.join("\n").includes("Attach Files")).toBe(files === 0);
   });
   it("ขาดสิทธิ์ในห้องสรุป บอกชื่อสิทธิ์ แต่ยังอ่านสลิปได้", async () => {
     const bot = open({

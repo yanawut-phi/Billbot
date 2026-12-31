@@ -29,3 +29,9 @@ jobs:
       # Dockerfile เลือกคัดลอกไฟล์ ถ้าขาดไฟล์ที่บอทใช้ บอทจะพังก่อนถึงขั้นตรวจค่า
       - run: docker build -t bot .
       - run: docker run --rm bot 2>&1 | tee /dev/stderr | grep -q "ยังไม่ได้ใส่ DATABASE_URL"
+      # เซิร์ฟเวอร์ไม่มีฟอนต์ติดตั้งไว้ จึงลองวาดกราฟของสรุปในสภาพเดียวกัน
+      - run: >-
+          docker run --rm bot node --import tsx --input-type=module -e
+          "import { drawBars } from './bot/chart.ts';
+          const png = await drawBars([{ label: '1', value: 100 }]);
+          if (png.length < 1000) process.exit(1)"
