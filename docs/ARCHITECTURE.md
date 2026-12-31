@@ -18,7 +18,7 @@ flowchart LR
 
 | ส่วน | เทคโนโลยี (จาก `package.json`) | รันที่ |
 |---|---|---|
-| บอท | Node 26, tsx, discord.js 14 | คอมของเจ้าของ |
+| บอท | Node 26, tsx, discord.js 14 | คอมของเจ้าของ หรือ Railway ด้วย `Dockerfile` |
 | อ่านสลิป | @google/genai 3, `gemini-3.5-flash-lite` | Google |
 | เว็บ | Next.js 16 (App Router), React 19 | Vercel ภูมิภาค `sin1` |
 | ฐานข้อมูล | PostgreSQL ผ่าน postgres.js และ Drizzle | Neon |
@@ -26,9 +26,9 @@ flowchart LR
 
 ```mermaid
 flowchart TB
-  subgraph pc[คอมของเจ้าของ]
-    bot[npm run bot]
-    env1[.env ครบทุกค่า]
+  subgraph pc[คอมของเจ้าของ หรือ Railway]
+    bot[บอท ทีละตัว]
+    env1[.env หรือ Variables]
   end
   subgraph vercel[Vercel sin1]
     web[Next.js functions]
@@ -240,6 +240,7 @@ erDiagram
 
 ## การตัดสินใจสำคัญ
 
+- **ใช้ `Dockerfile` แทน `railway.json`:** Railway เลิกอ่าน `railway.json` วันที่ 1 ม.ค. 2570 และ `Dockerfile` ย้ายไปผู้ให้บริการอื่นได้ เรียก `node` ตรงๆ เพื่อให้บอทได้รับสัญญาณปิด ส่วน Vercel เลือก Next.js ก่อน `Dockerfile` จึงห้ามเปลี่ยนชื่อเป็น `Dockerfile.vercel`
 - **แยกบอทจากเว็บ:** การอ่านรูปในห้องอัตโนมัติต้องต่อ Discord ค้างไว้ ซึ่งฟังก์ชันของ Vercel ทำไม่ได้
 - **เว็บใช้สิทธิ์ฐานข้อมูลเดียวกับบอท:** แยก role ต้องตั้งค่าใน Neon และ Vercel เพิ่ม ยังไม่คุ้มสำหรับผู้ใช้คนเดียว
 - **บอทดูนาฬิกาทุกนาทีและจำช่วงที่ส่งสรุปแล้ว:** คอมอาจปิดหรือหลับข้ามเที่ยงคืน การตั้งปลุกครั้งเดียวจะพลาด ถ้าส่งแล้วแต่จำไม่สำเร็จ อาจส่งช่วงนั้นซ้ำหนึ่งครั้ง ซึ่งดีกว่าไม่ได้ส่ง

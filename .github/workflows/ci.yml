@@ -26,3 +26,6 @@ jobs:
       - run: npm test
       # build เว็บแล้วทดสอบเว็บที่ได้
       - run: npm run test:web
+      # Dockerfile เลือกคัดลอกไฟล์ ถ้าขาดไฟล์ที่บอทใช้ บอทจะพังก่อนถึงขั้นตรวจค่า
+      - run: docker build -t bot .
+      - run: docker run --rm bot 2>&1 | tee /dev/stderr | grep -q "ยังไม่ได้ใส่ DATABASE_URL"
