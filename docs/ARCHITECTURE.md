@@ -49,6 +49,8 @@ flowchart TB
 ```mermaid
 flowchart TB
   index[bot/index] --> config[bot/config]
+  config --> accounts[lib/mail/accounts]
+  accounts --> banks
   index --> bot[bot/app]
   index --> rest[bot/rest]
   bot --> inbox[bot/inbox]
@@ -165,6 +167,7 @@ flowchart TB
 | `lib/mail/read.ts` | คำสั่งให้ AI อ่านอีเมลธนาคาร **ยังไม่มีบอทเรียกใช้** ดู [แบบ](BANK_EMAIL_DESIGN.md) |
 | `lib/mail/check.ts` | เทียบคำตอบของ AI กับข้อความในอีเมล ยอดหรือทิศทางที่ยืนยันไม่ได้ไม่คืนเป็นรายการ |
 | `lib/mail/banks.ts` | รายชื่อธนาคาร: โดเมนของผู้ส่ง และชื่อแบบเต็มกับแบบย่อ เพิ่มธนาคารที่ไฟล์นี้ |
+| `lib/mail/accounts.ts` | อ่าน `OWN_ACCOUNTS` บอกว่าบัญชีไหนเป็นของเจ้าของและเป็นบัญชีใช้จ่ายหรือออม และจัดประเภทรายการจากอีเมล **บอทใช้แค่ตรวจค่าตั้งตอนเปิด** |
 | `lib/slips/qr.ts` | หา QR ในรูป ตรวจตัวตรวจ และแกะเลขอ้างอิง ทำไปพร้อมกับที่ AI อ่าน |
 | `lib/mail/store.ts` | จำผลอ่านของอีเมลแต่ละฉบับลง `bank_mails` **ยังไม่มีบอทเรียกใช้** |
 | `lib/mail/match.ts` | หาว่าอีเมลฉบับไหนเป็นรายการเดียวกับสลิปใบไหน อ่านอย่างเดียว |

@@ -61,18 +61,23 @@ async function fill(db: Db) {
   await db
     .insert(schema.botState)
     .values({ key: "last_message_id", value: "123456789012345678" });
-  await watchMail(db, MAIL, {
-    kind: "transaction",
-    direction: "out",
-    bank: "ไทยพาณิชย์",
-    amountSatang: 60_00,
-    occurredAt: NOW,
-    timeGuessed: false,
-    ownAccount: "1234",
-    counterparty: { account: "4321", name: null, bank: "กสิกรไทย" },
-    reference: null,
-    category: "อาหาร",
-  });
+  await watchMail(
+    db,
+    MAIL,
+    {
+      kind: "transaction",
+      direction: "out",
+      bank: "ไทยพาณิชย์",
+      amountSatang: 60_00,
+      occurredAt: NOW,
+      timeGuessed: false,
+      ownAccount: "1234",
+      counterparty: { account: "4321", name: null, bank: "กสิกรไทย" },
+      reference: null,
+      category: "อาหาร",
+    },
+    [],
+  );
   await db.insert(schema.loginFailures).values({ ipHash: "hash-ของ-ip" });
 }
 const file = async (db: Db) => JSON.stringify(await readBackup(db));
@@ -186,7 +191,7 @@ describe("ไม่เขียนทับและไม่เขียนค�
       "รายการประจำ",
       (db) => saveRecurring(db, { name: "x", day: 1, amountSatang: 1 }, NOW),
     ],
-    ["อีเมลที่อ่านแล้ว", (db) => watchMail(db, MAIL, null)],
+    ["อีเมลที่อ่านแล้ว", (db) => watchMail(db, MAIL, null, [])],
   ])("ปลายทางมี%sอยู่แล้ว ไม่แตะอะไรเลย", async (_, add) => {
     await fill(source);
     await add(target);

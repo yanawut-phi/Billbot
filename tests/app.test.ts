@@ -566,6 +566,7 @@ describe("ห้องสรุป", () => {
         reference: null,
         category: "อาหาร",
       },
+      [],
     );
     await db
       .update(bankMails)
@@ -692,6 +693,7 @@ describe("ห้องสรุป", () => {
         db,
         { mailId: "m1", messageId: null },
         { kind: "unreadable", reason: "" },
+        [],
       );
       await db
         .update(bankMails)

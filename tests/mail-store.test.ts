@@ -2,6 +2,7 @@ import { eq } from "drizzle-orm";
 import { beforeAll, beforeEach, describe, expect, it } from "vitest";
 import type { Db } from "../lib/db/client";
 import { bankMails } from "../lib/db/schema";
+import { parseOwnAccounts } from "../lib/mail/accounts";
 import type { MailReading, MailTransaction } from "../lib/mail/check";
 import { needsReading, watchMail } from "../lib/mail/store";
 import { listTransactions } from "../lib/transactions";
@@ -35,7 +36,7 @@ const find = async (mailId = MAIL.mailId) =>
 
 describe("จำอีเมลธนาคารที่อ่านแล้ว", () => {
   it("เก็บสิ่งที่ใช้จับคู่ และไม่แตะรายการเงิน", async () => {
-    expect(await watchMail(db, MAIL, reading)).toBe(true);
+    expect(await watchMail(db, MAIL, reading, [])).toBe(true);
     expect(await find()).toEqual({
       ...MAIL,
       outcome: "watched",
@@ -54,12 +55,22 @@ describe("จำอีเมลธนาคารที่อ่านแล้�
     });
     expect(await listTransactions(db, {})).toEqual([]);
   });
+  it("จำว่าเงินเข้าออกจากบัญชีใช้จ่ายหรือบัญชีออม ตามค่าตั้งตอนที่อ่าน", async () => {
+    const saving = parseOwnAccounts("SCB/1234:ออม,KBANK/4321:ใช้จ่าย");
+    await watchMail(db, MAIL, null, saving);
+    expect(await find()).toMatchObject({ outcome: "waiting", ownKind: null });
+    await watchMail(db, MAIL, reading, saving);
+    expect(await find()).toMatchObject({ ownKind: "saving" });
+    const spending = parseOwnAccounts("SCB/1234:ใช้จ่าย");
+    await watchMail(db, MAIL, reading, spending);
+    expect(await find()).toMatchObject({ ownKind: "saving" });
+  });
   it.each<[string, MailReading | null, string]>([
     ["อ่านไม่ออก", UNREADABLE, "unreadable"],
     ["ไม่ใช่รายการเงิน", { kind: "not_transaction" }, "not_transaction"],
     ["ยังอ่านไม่ได้ เช่น โควตาหมด", null, "waiting"],
   ])("%s จำไว้โดยไม่มียอด", async (_, result, outcome) => {
-    await watchMail(db, MAIL, result);
+    await watchMail(db, MAIL, result, []);
     expect(await find()).toMatchObject({
       outcome,
       amountSatang: null,
@@ -68,38 +79,38 @@ describe("จำอีเมลธนาคารที่อ่านแล้�
     });
   });
   it("ฉบับเดิมส่งมาซ้ำ ไม่ทับผลเดิม", async () => {
-    await watchMail(db, MAIL, reading);
+    await watchMail(db, MAIL, reading, []);
     const before = await find();
     const again = { ...reading, amountSatang: 1 };
-    expect(await watchMail(db, { ...MAIL, messageId: "701" }, again)).toBe(
+    expect(await watchMail(db, { ...MAIL, messageId: "701" }, again, [])).toBe(
       false,
     );
-    expect(await watchMail(db, MAIL, null)).toBe(false);
+    expect(await watchMail(db, MAIL, null, [])).toBe(false);
     expect(await find()).toEqual(before);
   });
   it.each<[string, MailReading | null]>([
     ["รออ่าน", null],
     ["อ่านไม่ออก", UNREADABLE],
   ])("ฉบับที่%s อ่านใหม่แล้วได้ผลล่าสุดและเวลาล่าสุด", async (_, first) => {
-    await watchMail(db, MAIL, first);
+    await watchMail(db, MAIL, first, []);
     const old = new Date("2026-12-01T00:00:00Z");
     await db.update(bankMails).set({ processedAt: old });
-    expect(await watchMail(db, MAIL, reading)).toBe(true);
+    expect(await watchMail(db, MAIL, reading, [])).toBe(true);
     const mail = await find();
     expect(mail).toMatchObject({ outcome: "watched", amountSatang: 60_00 });
     expect(mail!.processedAt.getTime()).toBeGreaterThan(old.getTime());
   });
   it("อ่านเฉพาะฉบับที่ไม่เคยเห็นหรือยังรออยู่", async () => {
     expect(await needsReading(db, MAIL.mailId)).toBe(true);
-    await watchMail(db, MAIL, null);
+    await watchMail(db, MAIL, null, []);
     expect(await needsReading(db, MAIL.mailId)).toBe(true);
-    await watchMail(db, MAIL, UNREADABLE);
+    await watchMail(db, MAIL, UNREADABLE, []);
     expect(await needsReading(db, MAIL.mailId)).toBe(false);
     expect(await needsReading(db, "ฉบับอื่น")).toBe(true);
   });
   it("ฉบับเดียวกันเข้ามาพร้อมกันหลายครั้ง นับเป็นฉบับเดียว", async () => {
     const results = await Promise.all(
-      Array.from({ length: 10 }, () => watchMail(db, MAIL, reading)),
+      Array.from({ length: 10 }, () => watchMail(db, MAIL, reading, [])),
     );
     expect(results.filter(Boolean)).toHaveLength(1);
     expect(await db.$count(bankMails)).toBe(1);

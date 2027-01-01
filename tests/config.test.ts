@@ -43,3 +43,23 @@ it("ใส่ชื่อห้องแทน ID บอกว่าช่อง
   expect(() => loadConfig()).toThrow("exit");
   expect(lines.join("\n")).toContain("DISCORD_SUMMARY_CHANNEL_ID");
 });
+
+it.each([undefined, "", "  "])(
+  "บัญชีของเจ้าของเป็นค่าที่ไม่ใส่ก็ได้ (%j)",
+  (value) => {
+    vi.stubEnv("OWN_ACCOUNTS", value);
+    expect(loadConfig().ownAccounts).toEqual([]);
+  },
+);
+it("ใส่บัญชีของเจ้าของแล้วรู้ว่าเป็นบัญชีแบบไหน", () => {
+  vi.stubEnv("OWN_ACCOUNTS", "KKP/5678:ออม");
+  expect(loadConfig().ownAccounts).toEqual([
+    { bank: "เกียรตินาคินภัทร", tail: "5678", kind: "saving" },
+  ]);
+});
+it("ใส่บัญชีผิดรูปแบบ บอทไม่เปิดและไม่พิมพ์เลขบัญชีลง log", () => {
+  vi.stubEnv("OWN_ACCOUNTS", "KKP/0001115678:ออม");
+  expect(() => loadConfig()).toThrow("exit");
+  expect(lines.join("\n")).toContain("OWN_ACCOUNTS");
+  expect(lines.join("\n")).not.toContain("0001115678");
+});

@@ -1,6 +1,7 @@
 import { eq, inArray } from "drizzle-orm";
 import type { Db } from "../db/client";
 import { bankMails } from "../db/schema";
+import { ownAccountKind, type OwnAccount } from "./accounts";
 import type { MailReading } from "./check";
 
 type MailRef = {
@@ -19,7 +20,7 @@ export async function needsReading(db: Db, mailId: string): Promise<boolean> {
   return !mail || mail.outcome === "waiting";
 }
 
-function columnsOf(reading: MailReading | null) {
+function columnsOf(reading: MailReading | null, accounts: OwnAccount[]) {
   if (reading?.kind !== "transaction")
     return { outcome: reading?.kind ?? ("waiting" as const) };
   const { direction, amountSatang, occurredAt, timeGuessed, bank } = reading;
@@ -29,6 +30,7 @@ function columnsOf(reading: MailReading | null) {
     amountSatang,
     occurredAt,
     timeGuessed,
+    ownKind: ownAccountKind(accounts, bank, reading.ownAccount),
     bank,
     ownAccount: reading.ownAccount,
     counterAccount: reading.counterparty.account,
@@ -45,10 +47,11 @@ export async function watchMail(
   db: Db,
   { mailId, messageId }: MailRef,
   reading: MailReading | null,
+  accounts: OwnAccount[],
 ): Promise<boolean> {
   const values = {
     messageId,
-    ...columnsOf(reading),
+    ...columnsOf(reading, accounts),
     // รายงานนับตามเวลานี้ ฉบับที่เคยรออ่านจึงต้องได้เวลาใหม่
     processedAt: new Date(),
   };

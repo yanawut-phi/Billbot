@@ -1,4 +1,5 @@
 import { parseDatabaseUrl } from "../lib/db/client";
+import { parseOwnAccounts, type OwnAccount } from "../lib/mail/accounts";
 
 function fail(message: string): never {
   console.error(message);
@@ -39,6 +40,14 @@ function ownerNames(): string[] {
   return names;
 }
 
+function ownAccounts(): OwnAccount[] {
+  try {
+    return parseOwnAccounts(process.env.OWN_ACCOUNTS ?? "");
+  } catch (error) {
+    fail((error as Error).message);
+  }
+}
+
 export function loadConfig() {
   return {
     databaseUrl: databaseUrl(),
@@ -53,6 +62,8 @@ export function loadConfig() {
     geminiKey: required("GEMINI_API_KEY"),
     model: process.env.SLIP_MODEL?.trim(),
     ownerNames: ownerNames(),
+    /** ไม่ใส่ก็ได้ ใช้แยกการโอนหาตัวเองในอีเมลธนาคาร */
+    ownAccounts: ownAccounts(),
   };
 }
 export type Config = ReturnType<typeof loadConfig>;
