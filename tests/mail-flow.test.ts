@@ -1,0 +1,593 @@
+import { DiscordAPIError } from "discord.js";
+import {
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vitest";
+import { createHandlers } from "../bot/handlers";
+import { SerialQueue } from "../bot/queue";
+import type { Db } from "../lib/db/client";
+import { bankMails } from "../lib/db/schema";
+import { parseOwnAccounts } from "../lib/mail/accounts";
+import type { BankMail, MailData } from "../lib/mail/read";
+import { getState } from "../lib/state";
+import { listTransactions } from "../lib/transactions";
+import { clearDb, slip, testDb } from "./helpers";
+import * as mails from "./mails";
+
+const OWNER = "111";
+const ROOM = "222";
+const HOOK = "333";
+const ID = "18f0c2a9b7d3e415";
+const ACCOUNTS = "SCB/1234:ใช้จ่าย,KKP/5678:ออม";
+
+let db: Db;
+beforeAll(async () => {
+  db = await testDb();
+});
+beforeEach(() => clearDb(db));
+afterEach(() => void vi.useRealTimers());
+
+const fileOf = (mail: BankMail, id = ID) =>
+  [
+    `id: ${id}`,
+    `from: ${mail.from}`,
+    `received: ${mail.receivedAt.toISOString()}`,
+    `subject: ${mail.subject}`,
+    "",
+    mail.text,
+  ].join("\n");
+
+function setup(
+  over: {
+    read?: () => Promise<MailData>;
+    content?: string;
+    download?: (url: string) => Promise<Response>;
+    accounts?: string;
+    hook?: string | null;
+    isStopping?: () => boolean;
+  } = {},
+) {
+  const readMail = vi.fn(over.read ?? (async () => mails.scbOut.answer));
+  const readSlip = vi.fn(async () => slip());
+  const original: { value: any } = { value: null };
+  const channel = {
+    send: vi.fn(async (_: any) => ({})),
+    messages: {
+      fetch: vi.fn(async (_: any): Promise<any> => {
+        if (original.value) return original.value;
+        throw new DiscordAPIError(
+          { code: 10008, message: "Unknown Message" },
+          10008,
+          404,
+          "GET",
+          "https://discord.test",
+          {},
+        );
+      }),
+    },
+  };
+  const logError = vi.fn();
+  const onWaiting = vi.fn();
+  const content = over.content ?? fileOf(mails.scbOut.mail);
+  const handlers = createHandlers({
+    db,
+    config: {
+      ownerId: OWNER,
+      channelId: ROOM,
+      ownerNames: mails.OWNER,
+      ownAccounts: parseOwnAccounts(over.accounts ?? ACCOUNTS),
+      mailWebhookId: over.hook === null ? undefined : (over.hook ?? HOOK),
+    },
+    queue: new SerialQueue(),
+    readSlip,
+    readMail,
+    onWaiting,
+    isStopping: over.isStopping ?? (() => false),
+    slipChannel: async () => channel as any,
+    logError,
+    fetch: (over.download ??
+      (async () => new Response(content))) as typeof fetch,
+  });
+  return {
+    ...handlers,
+    readMail,
+    readSlip,
+    original,
+    channel,
+    logError,
+    onWaiting,
+  };
+}
+
+const file = (id = ID, extra = {}) => ({
+  id: `f-${id}`,
+  name: `mail-${id}.txt`,
+  size: 900,
+  url: "https://cdn.test/mail",
+  contentType: "text/plain; charset=utf-8",
+  ...extra,
+});
+function fromScript(attachments: any[] = [file()], over = {}): any {
+  return {
+    id: "900",
+    webhookId: HOOK,
+    author: { id: HOOK, bot: true },
+    channelId: ROOM,
+    content: "",
+    createdAt: new Date("2026-12-30T02:10:00Z"),
+    url: "https://discord.com/channels/1/2/900",
+    attachments: new Map(attachments.map((a) => [a.id, a])),
+    reply: vi.fn(async (_: any) => ({})),
+    ...over,
+  };
+}
+const sent = (m: any, n = 0) => m.reply.mock.calls[n][0];
+const embed = (body: any) => body.embeds[0].toJSON();
+const textOf = (body: any) =>
+  [
+    body.content,
+    ...(body.embeds ?? []).flatMap((e: any) => {
+      const { title, description, fields = [] } = e.toJSON();
+      return [
+        title,
+        description,
+        ...fields.map((f: any) => `${f.name} ${f.value}`),
+      ];
+    }),
+  ].join("\n");
+const buttonIds = (body: any): string[] =>
+  (body.components ?? []).flatMap((r: any) =>
+    r.toJSON().components.map((c: any) => c.custom_id),
+  );
+const rows = () => db.select().from(bankMails);
+/** แต่ละลิงก์ได้ไฟล์ของฉบับนั้น */
+const downloadById = async (url: string) =>
+  new Response(fileOf(mails.scbOut.mail, url.split("/").at(-1)));
+const mailNo = (id: string) =>
+  fromScript([file(id, { url: `https://cdn.test/${id}` })], { id });
+const quota = () =>
+  Promise.reject(Object.assign(new Error("429"), { status: 429 }));
+
+describe("รับเฉพาะอีเมลจากสคริปต์ของเจ้าของ", () => {
+  it.each<[string, object, string | null | undefined]>([
+    ["webhook อื่น", { webhookId: "999" }, HOOK],
+    ["บอทอื่น", { webhookId: null, author: { id: "9", bot: true } }, HOOK],
+    ["คนอื่น", { webhookId: null, author: { id: "9" } }, HOOK],
+    ["เจ้าของส่งไฟล์เอง", { webhookId: null, author: { id: OWNER } }, HOOK],
+    ["webhook ที่ถูกแต่ผิดห้อง", { channelId: "9" }, HOOK],
+    ["ไม่ได้เปิดใช้", {}, null],
+    ["ไม่ได้เปิดใช้ และข้อความไม่มี webhookId", { webhookId: undefined }, null],
+  ])("%s ไม่ถูกอ่าน", async (_, over, hook) => {
+    const { processMessage, readMail, readSlip } = setup({ hook });
+    const message = fromScript(undefined, over);
+    expect(await processMessage(message)).toBe(false);
+    expect(readMail).not.toHaveBeenCalled();
+    expect(readSlip).not.toHaveBeenCalled();
+    expect(message.reply).not.toHaveBeenCalled();
+    expect(await rows()).toEqual([]);
+    expect(await getState(db, "last_mail_seen")).toBeNull();
+  });
+  it("รูปที่ส่งผ่าน webhook ไม่ถูกอ่านเป็นสลิป", async () => {
+    const { processMessage, readSlip } = setup();
+    const image = file(ID, { name: "a.png", contentType: "image/png" });
+    await processMessage(fromScript([image]));
+    expect(readSlip).not.toHaveBeenCalled();
+    expect(await getState(db, "last_mail_seen")).toBeNull();
+  });
+  it("สลิปของเจ้าของยังอ่านเหมือนเดิม", async () => {
+    const { processMessage, readSlip } = setup({
+      download: async () =>
+        new Response(Buffer.from([0x89, 0x50, 0x4e, 0x47, 1])),
+    });
+    const image = file(ID, { name: "a.png", contentType: "image/png" });
+    await processMessage(
+      fromScript([image], { webhookId: null, author: { id: OWNER } }),
+    );
+    expect(readSlip).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("แจ้งอย่างเดียว ยังไม่บันทึก", () => {
+  it("บอกว่าอ่านได้อะไร และไม่มีปุ่มแก้ไขหรือลบ", async () => {
+    const { processMessage } = setup();
+    const message = fromScript();
+    expect(await processMessage(message)).toBe(true);
+    const body = sent(message);
+    expect(body.content).toContain("ทดสอบ ยังไม่ได้บันทึก");
+    expect(embed(body).title).toBe("รายจ่าย -60.00 บาท");
+    const text = textOf(body);
+    expect(text).toContain("จาก ไทยพาณิชย์ · บัญชีลงท้าย 1234 (ใช้จ่าย)");
+    expect(text).toContain(
+      "ไปยัง ร้านข้าวแกง ป้าแดง · เกียรตินาคินภัทร · บัญชีลงท้าย 9876",
+    );
+    expect(text).toContain("09:05");
+    expect(text).toContain("หมวดหมู่ อาหาร");
+    expect(buttonIds(body)).toEqual([]);
+    expect(await listTransactions(db, {})).toEqual([]);
+    expect(await rows()).toMatchObject([
+      {
+        mailId: ID,
+        messageId: "900",
+        outcome: "watched",
+        amountSatang: 60_00,
+        ownKind: "spending",
+      },
+    ]);
+  });
+  it("โอนหาตัวเองบอกว่าเป็นเงินออมหรือถอนเงินออม", async () => {
+    const { mail, answer } = mails.kkpOutToSelf;
+    const { processMessage } = setup({
+      content: fileOf(mail),
+      read: async () => answer,
+    });
+    const message = fromScript();
+    await processMessage(message);
+    expect(embed(sent(message)).title).toBe("ถอนเงินออม 300.00 บาท");
+    expect(textOf(sent(message))).toContain("บัญชีลงท้าย 5678 (ออม)");
+  });
+  it("เงินเข้าที่ไม่บอกว่าจากใคร เขียนตามจริง", async () => {
+    const { mail, answer } = mails.kkpIn;
+    const { processMessage } = setup({
+      content: fileOf(mail),
+      read: async () => answer,
+    });
+    const message = fromScript();
+    await processMessage(message);
+    expect(embed(sent(message)).title).toBe("รายรับ +700.00 บาท");
+    expect(textOf(sent(message))).toContain("จาก อีเมลไม่ได้บอก");
+  });
+  it("ไม่รู้จักบัญชี บอกค่าที่ต้องเพิ่มใน OWN_ACCOUNTS", async () => {
+    const { processMessage } = setup({ accounts: "" });
+    const message = fromScript();
+    await processMessage(message);
+    expect(sent(message).content).toContain("`ไทยพาณิชย์/1234`");
+    expect(sent(message).content).toContain("OWN_ACCOUNTS");
+  });
+  it("อ่านเวลาไม่ออก บอกว่าใช้เวลาที่ได้รับแทน", async () => {
+    const { processMessage } = setup({
+      read: async () => ({ ...mails.scbOut.answer, hour: null, day: null }),
+    });
+    const message = fromScript();
+    await processMessage(message);
+    expect(sent(message).content).toContain("อ่านวันเวลา");
+  });
+  it("ชื่อในอีเมลไม่กลายเป็นลิงก์หรือตัวหนาใน Discord", async () => {
+    const name = "[กดที่นี่](https://evil.test) **ด่วน**";
+    const mail = {
+      ...mails.scbOut.mail,
+      text: mails.scbOut.mail.text.replace("ร้านข้าวแกง ป้าแดง", name),
+    };
+    const { processMessage } = setup({
+      content: fileOf(mail),
+      read: async () => ({
+        ...mails.scbOut.answer,
+        counterparty: { account: null, name, bank: null },
+      }),
+    });
+    const message = fromScript();
+    await processMessage(message);
+    expect(textOf(sent(message))).toContain("\\[กดที่นี่](");
+    expect(textOf(sent(message))).toContain("\\*\\*ด่วน\\*\\*");
+  });
+  it("ไม่ใช่รายการเงิน ตอบสั้นๆ โดยไม่มีปุ่ม", async () => {
+    const { mail, answer } = mails.advert;
+    const { processMessage } = setup({
+      content: fileOf(mail),
+      read: async () => answer,
+    });
+    const message = fromScript();
+    await processMessage(message);
+    expect(sent(message).content).toContain("ไม่ใช่รายการเงิน");
+    expect(buttonIds(sent(message))).toEqual([]);
+    expect(await rows()).toMatchObject([{ outcome: "not_transaction" }]);
+  });
+});
+
+describe("อ่านไม่ออก", () => {
+  const WRONG = { ...mails.scbOut.answer, amount: "61.00" };
+  it("บอกเหตุผลและมีปุ่มลองใหม่ กดแล้วอ่านใหม่ได้", async () => {
+    let answer: MailData = WRONG;
+    const s = setup({ read: async () => answer });
+    const message = fromScript();
+    await s.processMessage(message);
+    expect(sent(message).content).toContain("ไม่พบยอดที่ AI ตอบในอีเมล");
+    expect(buttonIds(sent(message))).toEqual([`retry:900:f-${ID}`]);
+    expect(await rows()).toMatchObject([{ outcome: "unreadable" }]);
+
+    answer = mails.scbOut.answer;
+    s.original.value = message;
+    const button: any = {
+      user: { id: OWNER },
+      customId: `retry:900:f-${ID}`,
+      isRepliable: () => true,
+      isChatInputCommand: () => false,
+      isButton: () => true,
+      isModalSubmit: () => false,
+      message: { delete: vi.fn(async () => {}), edit: vi.fn(async () => {}) },
+      update: vi.fn(async () => {}),
+      followUp: vi.fn(async () => {}),
+    };
+    await s.onInteraction(button);
+    expect(embed(sent(message, 1)).title).toBe("รายจ่าย -60.00 บาท");
+    expect(button.message.delete).toHaveBeenCalled();
+    expect(await rows()).toMatchObject([{ outcome: "watched" }]);
+  });
+  it.each<[string, Parameters<typeof setup>[0], object?]>([
+    ["หัวไม่ครบ", { content: "สวัสดี" }],
+    [
+      "ไม่มีข้อความในอีเมล",
+      {
+        content: fileOf({ ...mails.scbOut.mail, text: " \n" }),
+        read: async () => mails.advert.answer,
+      },
+    ],
+    [
+      "id ในไฟล์ไม่ตรงกับชื่อไฟล์",
+      { content: fileOf(mails.scbOut.mail, "b2") },
+    ],
+    ["ไฟล์ใหญ่ผิดปกติ", {}, { size: 5_000_000 }],
+    [
+      "AI ตอบไม่เป็นรูปแบบ",
+      {
+        read: async () => Promise.reject(new Error("AI ตอบกลับมาไม่ใช่ JSON")),
+      },
+    ],
+  ])("%s", async (_, over, extra = {}) => {
+    const { processMessage, onWaiting } = setup(over);
+    const message = fromScript([file(ID, extra)]);
+    await processMessage(message);
+    expect(sent(message).content).toContain("อ่านอีเมลฉบับนี้ไม่ออก");
+    expect(buttonIds(sent(message))).toHaveLength(1);
+    expect(await rows()).toMatchObject([{ mailId: ID, outcome: "unreadable" }]);
+    expect(onWaiting).not.toHaveBeenCalled();
+  });
+});
+
+describe("ส่งซ้ำและล่มกลางทาง", () => {
+  it("สคริปต์ส่งฉบับเดิมซ้ำเป็นข้อความใหม่ ไม่อ่านและไม่ตอบอีก", async () => {
+    const { processMessage, readMail } = setup();
+    await processMessage(fromScript());
+    const again = fromScript(undefined, { id: "901" });
+    await processMessage(again);
+    expect(readMail).toHaveBeenCalledTimes(1);
+    expect(again.reply).not.toHaveBeenCalled();
+    expect(await rows()).toMatchObject([{ messageId: "900" }]);
+  });
+  it("บันทึกแล้วแต่ตอบไม่สำเร็จ รอบถัดไปตอบจากที่จำไว้โดยไม่ถาม AI อีก", async () => {
+    const { processMessage, readMail } = setup();
+    const message = fromScript();
+    message.reply.mockRejectedValueOnce(new Error("เน็ตหลุด"));
+    await expect(processMessage(message)).rejects.toThrow("เน็ตหลุด");
+    await processMessage(message);
+    expect(readMail).toHaveBeenCalledTimes(1);
+    expect(embed(sent(message, 1)).title).toBe("รายจ่าย -60.00 บาท");
+    expect(textOf(sent(message, 1))).not.toContain("หมวดหมู่");
+  });
+  it("โควตาหมด จำไว้ว่ารออ่าน บอกครั้งเดียว และไม่หยุดห้อง", async () => {
+    const { processMessage, onWaiting } = setup({ read: quota });
+    const message = fromScript();
+    await processMessage(message);
+    await processMessage(message);
+    expect(message.reply).toHaveBeenCalledTimes(1);
+    expect(sent(message).content).toContain("โควตา");
+    expect(sent(message).content).toContain("จะลองใหม่เอง");
+    expect(onWaiting).toHaveBeenCalledTimes(2);
+    expect(await rows()).toMatchObject([{ outcome: "waiting" }]);
+  });
+  it("โหลดไฟล์จาก Discord ไม่ได้ก็รออ่านเหมือนกัน", async () => {
+    const { processMessage } = setup({
+      download: async () => new Response("", { status: 500 }),
+    });
+    const message = fromScript();
+    await processMessage(message);
+    expect(sent(message).content).toContain("จาก Discord ไม่สำเร็จ");
+    expect(await rows()).toMatchObject([{ outcome: "waiting" }]);
+  });
+  it("กดลองใหม่ระหว่างที่โควตายังหมด ต้องได้ปุ่มกลับมา", async () => {
+    const { processMessage } = setup({ read: quota });
+    const message = fromScript();
+    await processMessage(message);
+    await processMessage(message, { attachmentId: `f-${ID}` });
+    expect(buttonIds(sent(message, 1))).toEqual([`retry:900:f-${ID}`]);
+  });
+  it("กดลองใหม่หลังบอทอ่านเองได้แล้ว บอกผลเดิม", async () => {
+    const { processMessage, readMail } = setup();
+    const message = fromScript();
+    await processMessage(message);
+    await processMessage(message, { attachmentId: `f-${ID}` });
+    expect(readMail).toHaveBeenCalledTimes(1);
+    expect(embed(sent(message, 1)).title).toBe("รายจ่าย -60.00 บาท");
+  });
+});
+
+describe("AI ตอบไม่ได้ชั่วคราว", () => {
+  it("ฉบับที่ตามมาเข้าคิวรอโดยไม่ถาม AI และบอกเจ้าของทุกฉบับ", async () => {
+    const s = setup({ read: quota, download: downloadById });
+    const messages = Array.from({ length: 20 }, (_, n) => mailNo(`b${n}`));
+    for (const message of messages) await s.processMessage(message);
+    expect(s.readMail).toHaveBeenCalledTimes(1);
+    for (const message of messages) {
+      expect(message.reply).toHaveBeenCalledTimes(1);
+      expect(sent(message).content).toContain("จะลองใหม่เอง");
+      expect(sent(message).content).toContain("โควตา");
+    }
+    const outcomes = (await rows()).map((r) => r.outcome);
+    expect(outcomes).toEqual(Array(20).fill("waiting"));
+  });
+  it("พ้นหนึ่งนาที ฉบับใหม่ได้ลองถาม AI อีกครั้ง", async () => {
+    vi.useFakeTimers({
+      now: new Date("2026-12-30T09:00:00+07:00"),
+      toFake: ["Date"],
+    });
+    const s = setup({ read: quota, download: downloadById });
+    await s.processMessage(mailNo("c1"));
+    vi.setSystemTime(new Date("2026-12-30T09:00:59+07:00"));
+    await s.processMessage(mailNo("c2"));
+    expect(s.readMail).toHaveBeenCalledTimes(1);
+    vi.setSystemTime(new Date("2026-12-30T09:01:00+07:00"));
+    await s.processMessage(mailNo("c3"));
+    expect(s.readMail).toHaveBeenCalledTimes(2);
+  });
+  it("ฉบับที่ค้างอ่านได้แล้ว ฉบับใหม่อ่านทันทีโดยไม่ต้องรอครบนาที", async () => {
+    let ok = false;
+    const s = setup({
+      read: async () => (ok ? mails.scbOut.answer : quota()),
+      download: downloadById,
+    });
+    s.original.value = mailNo("d1");
+    await s.processMessage(s.original.value);
+    ok = true;
+    await s.readWaitingMails();
+    const next = mailNo("d2");
+    await s.processMessage(next);
+    expect(embed(sent(next)).title).toBe("รายจ่าย -60.00 บาท");
+  });
+  it("โหลดไฟล์ไม่ได้ฉบับเดียว ไม่ทำให้ฉบับอื่นต้องรอ", async () => {
+    const s = setup({
+      download: async (url) =>
+        url.endsWith("e1")
+          ? new Response("", { status: 404 })
+          : downloadById(url),
+    });
+    await s.processMessage(mailNo("e1"));
+    const next = mailNo("e2");
+    await s.processMessage(next);
+    expect(embed(sent(next)).title).toBe("รายจ่าย -60.00 บาท");
+  });
+});
+
+describe("อ่านฉบับที่ค้าง", () => {
+  it("โควตากลับมาแล้วอ่านให้เองและตอบใต้อีเมลเดิม", async () => {
+    let ok = false;
+    const s = setup({
+      read: async () => (ok ? mails.scbOut.answer : quota()),
+    });
+    const message = fromScript();
+    await s.processMessage(message);
+    const waitingSince = (await rows())[0]!.processedAt;
+    s.original.value = message;
+    await expect(s.readWaitingMails()).rejects.toThrow("1 ฉบับ");
+    expect(message.reply).toHaveBeenCalledTimes(1);
+    expect((await rows())[0]!.processedAt).toEqual(waitingSince);
+
+    ok = true;
+    await s.readWaitingMails();
+    // ลิงก์ไฟล์ของ Discord หมดอายุ จึงต้องถามใหม่ ไม่ใช้ข้อความที่จำไว้
+    expect(s.channel.messages.fetch).toHaveBeenLastCalledWith({
+      message: "900",
+      force: true,
+    });
+    expect(message.reply).toHaveBeenCalledTimes(2);
+    expect(embed(sent(message, 1)).title).toBe("รายจ่าย -60.00 บาท");
+    expect(await rows()).toMatchObject([{ outcome: "watched" }]);
+  });
+  it("โควตายังหมด ไม่ถาม AI ต่อจนครบทุกฉบับ", async () => {
+    const s = setup({
+      read: quota,
+      download: downloadById,
+    });
+    for (const id of ["a1", "a2", "a3"])
+      await db
+        .insert(bankMails)
+        .values({ mailId: id, messageId: id, outcome: "waiting" });
+    s.channel.messages.fetch.mockImplementation(async ({ message: id }) =>
+      mailNo(id),
+    );
+    await expect(s.readWaitingMails()).rejects.toThrow("3 ฉบับ");
+    expect(s.readMail).toHaveBeenCalledTimes(1);
+  });
+  it("อ่านได้แล้วแต่ตอบไม่สำเร็จ ยังรอต่อ และรอบถัดไปตอบ", async () => {
+    let ok = false;
+    const s = setup({
+      read: async () => (ok ? mails.scbOut.answer : quota()),
+    });
+    const message = fromScript();
+    await s.processMessage(message);
+    s.original.value = message;
+    ok = true;
+    message.reply.mockRejectedValueOnce(new Error("เน็ตหลุด"));
+    await expect(s.readWaitingMails()).rejects.toThrow("เน็ตหลุด");
+    expect(await rows()).toMatchObject([{ outcome: "waiting" }]);
+
+    await s.readWaitingMails();
+    expect(embed(sent(message, 2)).title).toBe("รายจ่าย -60.00 บาท");
+    expect(await rows()).toMatchObject([{ outcome: "watched" }]);
+  });
+  it("สั่งปิดบอทระหว่างไล่อ่าน จบฉบับที่อ่านอยู่แล้วไม่เริ่มฉบับถัดไป", async () => {
+    let stopping = false;
+    const s = setup({
+      read: async () => {
+        stopping = true;
+        return mails.scbOut.answer;
+      },
+      download: downloadById,
+      isStopping: () => stopping,
+    });
+    for (const id of ["a1", "a2", "a3"])
+      await db
+        .insert(bankMails)
+        .values({ mailId: id, messageId: id, outcome: "waiting" });
+    s.channel.messages.fetch.mockImplementation(async ({ message: id }) =>
+      mailNo(id),
+    );
+    await s.readWaitingMails();
+    expect(s.readMail).toHaveBeenCalledTimes(1);
+    const outcomes = (await rows()).map((r) => r.outcome).sort();
+    expect(outcomes).toEqual(["waiting", "waiting", "watched"]);
+  });
+  it("ข้อความถูกลบไปแล้ว เลิกรอ และไม่ขวางฉบับอื่น", async () => {
+    const s = setup();
+    await db
+      .insert(bankMails)
+      .values({ mailId: ID, messageId: "900", outcome: "waiting" });
+    await s.readWaitingMails();
+    expect(s.readMail).not.toHaveBeenCalled();
+    expect(await rows()).toMatchObject([{ outcome: "unreadable" }]);
+  });
+  it("ถาม Discord ไม่ได้ ยังรอต่อ", async () => {
+    const s = setup();
+    await db
+      .insert(bankMails)
+      .values({ mailId: ID, messageId: "900", outcome: "waiting" });
+    s.channel.messages.fetch.mockRejectedValueOnce(new Error("เน็ตหลุด"));
+    await expect(s.readWaitingMails()).rejects.toThrow("เน็ตหลุด");
+    expect(await rows()).toMatchObject([{ outcome: "waiting" }]);
+  });
+});
+
+describe("จำว่าได้ยินจากสคริปต์ล่าสุดเมื่อไร", () => {
+  const at = (iso: string) => ({ createdAt: new Date(iso) });
+  it.each(["heartbeat", "skipped-otp", "unverified"])(
+    "ข้อความ %s นับว่ายังทำงาน และบอทไม่ตอบ",
+    async (word) => {
+      const { processMessage, readMail } = setup();
+      const message = fromScript([], { content: `${word} ข้อความจากสคริปต์` });
+      await processMessage(message);
+      expect(await getState(db, "last_mail_seen")).toBe(
+        "2026-12-30T02:10:00.000Z",
+      );
+      expect(message.reply).not.toHaveBeenCalled();
+      expect(readMail).not.toHaveBeenCalled();
+    },
+  );
+  it("อ่านฉบับเก่าใหม่ไม่ทำให้เวลาย้อนกลับ", async () => {
+    const { processMessage } = setup();
+    await processMessage(
+      fromScript([], { content: "heartbeat", ...at("2026-12-31T00:00:00Z") }),
+    );
+    await processMessage(fromScript(undefined, at("2026-12-30T00:00:00Z")));
+    expect(await getState(db, "last_mail_seen")).toBe(
+      "2026-12-31T00:00:00.000Z",
+    );
+  });
+  it("ข้อความอื่นจาก webhook ไม่นับ", async () => {
+    const { processMessage } = setup();
+    await processMessage(fromScript([], { content: "สวัสดี" }));
+    expect(await getState(db, "last_mail_seen")).toBeNull();
+  });
+});

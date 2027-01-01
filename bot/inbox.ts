@@ -80,10 +80,14 @@ export class Inbox<T extends { id: string }> {
   private set = (key: string, value: string) => setState(this.o.db, key, value);
 }
 
-/** เรียกงานซ้ำเมื่อพลาด โดยรอนานขึ้นเรื่อยๆ จาก 30 วินาทีถึง 30 นาที */
+/**
+ * เรียกงานซ้ำเมื่อพลาด โดยรอนานขึ้นเรื่อยๆ จาก 30 วินาทีถึง 30 นาที
+ * มีนัดแล้วใช้นัดเดิม ข้อความหลายใบที่พลาดพร้อมกันจะได้ไม่พานัดออกไปถึง 30 นาที
+ */
 export class Retrier {
   private failures = 0;
   private timer: NodeJS.Timeout | undefined;
+  private dueAt = 0;
   constructor(
     private readonly job: () => Promise<unknown>,
     private readonly onError: (error: unknown, retryInMs: number) => void,
@@ -95,11 +99,25 @@ export class Retrier {
       this.failures = 0;
       this.cancel();
     } catch (error) {
-      const delay = Math.min(30_000 * 2 ** this.failures++, 30 * 60_000);
-      this.cancel();
-      this.timer = setTimeout(() => void this.run(), delay);
-      this.onError(error, delay);
+      this.schedule(error);
     }
+  }
+
+  /** นัดลองใหม่โดยไม่ลองตอนนี้ */
+  defer(reason: Error): void {
+    if (!this.timer) this.schedule(reason);
+  }
+
+  private schedule(error: unknown): void {
+    if (!this.timer) {
+      const delay = Math.min(30_000 * 2 ** this.failures++, 30 * 60_000);
+      this.dueAt = Date.now() + delay;
+      this.timer = setTimeout(() => {
+        this.timer = undefined;
+        void this.run();
+      }, delay);
+    }
+    this.onError(error, Math.max(0, this.dueAt - Date.now()));
   }
 
   cancel(): void {

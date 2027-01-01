@@ -20,7 +20,7 @@ import { firstTransactionDay } from "../lib/overview";
 import { periodRange } from "../lib/periods";
 import { cleanText } from "../lib/text";
 import { NOTE_MAX, saveManual } from "../lib/transactions";
-import type { Reply } from "./slip-flow";
+import type { Reply } from "./messages";
 import { txMessage } from "./ui";
 
 type Entry = { type: TxType; category: Category };

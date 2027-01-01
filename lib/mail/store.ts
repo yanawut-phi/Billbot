@@ -1,6 +1,6 @@
-import { eq, inArray } from "drizzle-orm";
+import { and, eq, inArray, isNotNull, sql } from "drizzle-orm";
 import type { Db } from "../db/client";
-import { bankMails } from "../db/schema";
+import { bankMails, type BankMailRow } from "../db/schema";
 import { ownAccountKind, type OwnAccount } from "./accounts";
 import type { MailReading } from "./check";
 
@@ -11,14 +11,38 @@ type MailRef = {
   messageId: string | null;
 };
 
-/** ควรส่งให้ AI อ่านหรือไม่ ฉบับที่อ่านไม่ออกแล้วไม่อ่านซ้ำเอง รอเจ้าของสั่ง */
-export async function needsReading(db: Db, mailId: string): Promise<boolean> {
+export async function getMail(
+  db: Db,
+  mailId: string,
+): Promise<BankMailRow | undefined> {
   const [mail] = await db
-    .select({ outcome: bankMails.outcome })
+    .select()
     .from(bankMails)
     .where(eq(bankMails.mailId, mailId));
-  return !mail || mail.outcome === "waiting";
+  return mail;
 }
+
+/** ควรส่งให้ AI อ่านหรือไม่ ฉบับที่อ่านไม่ออกแล้วไม่อ่านซ้ำเอง รอเจ้าของสั่ง (manual) */
+export const needsReading = (
+  mail: Pick<BankMailRow, "outcome"> | undefined,
+  manual: boolean,
+): boolean =>
+  !mail ||
+  mail.outcome === "waiting" ||
+  (manual && mail.outcome === "unreadable");
+
+/** ฉบับที่รออ่าน สุ่มลำดับเพื่อไม่ให้ฉบับที่ติดปัญหาบังฉบับอื่นทุกรอบ */
+export const waitingMails = (db: Db) =>
+  db
+    .select({
+      mailId: bankMails.mailId,
+      messageId: sql<string>`${bankMails.messageId}`,
+    })
+    .from(bankMails)
+    .where(
+      and(eq(bankMails.outcome, "waiting"), isNotNull(bankMails.messageId)),
+    )
+    .orderBy(sql`random()`);
 
 function columnsOf(reading: MailReading | null, accounts: OwnAccount[]) {
   if (reading?.kind !== "transaction")

@@ -45,6 +45,27 @@ it("ใส่ชื่อห้องแทน ID บอกว่าช่อง
 });
 
 it.each([undefined, "", "  "])(
+  "webhook ของอีเมลเป็นค่าที่ไม่ใส่ก็ได้ (%j)",
+  (value) => {
+    vi.stubEnv("MAIL_WEBHOOK_ID", value);
+    expect(loadConfig().mailWebhookId).toBeUndefined();
+  },
+);
+it("ใส่ id ของ webhook แล้วใช้ค่านั้น", () => {
+  vi.stubEnv("MAIL_WEBHOOK_ID", ID);
+  expect(loadConfig().mailWebhookId).toBe(ID);
+});
+it("ใส่ลิงก์ webhook ทั้งลิงก์ บอทไม่เปิดและไม่พิมพ์ลิงก์ลง log", () => {
+  vi.stubEnv(
+    "MAIL_WEBHOOK_ID",
+    `https://discord.com/api/webhooks/${ID}/secret-part`,
+  );
+  expect(() => loadConfig()).toThrow("exit");
+  expect(lines.join("\n")).toContain("MAIL_WEBHOOK_ID");
+  expect(lines.join("\n")).not.toContain("secret-part");
+});
+
+it.each([undefined, "", "  "])(
   "บัญชีของเจ้าของเป็นค่าที่ไม่ใส่ก็ได้ (%j)",
   (value) => {
     vi.stubEnv("OWN_ACCOUNTS", value);

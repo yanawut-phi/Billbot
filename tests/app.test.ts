@@ -13,6 +13,8 @@ import { createBot } from "../bot/app";
 import type { Db } from "../lib/db/client";
 import { bankMails } from "../lib/db/schema";
 import { watchMail } from "../lib/mail/store";
+import { getState, setState } from "../lib/state";
+import * as mails from "./mails";
 import type { SlipData } from "../lib/slips/read";
 import { setBudget } from "../lib/budgets";
 import { saveRecurring } from "../lib/recurring";
@@ -23,6 +25,7 @@ const OWNER = "100000000000000001";
 const GUILD = "100000000000000002";
 const ROOM = "100000000000000003";
 const SUMMARY = "100000000000000004";
+const HOOK = "100000000000000005";
 const EVERYONE = "everyone";
 const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 1, 2, 3]);
 
@@ -93,6 +96,10 @@ function open(
     serverOwner?: string;
     /** ถามข้อมูลเซิร์ฟเวอร์จาก Discord ไม่ได้ */
     guildDown?: boolean;
+    /** เปิดอ่านอีเมล และคำตอบของ AI */
+    readMail?: () => Promise<typeof mails.scbOut.answer>;
+    /** ฐานข้อมูลอื่นที่ไม่ใช่ของเทสต์ชุดนี้ */
+    db?: Db;
   } = {},
 ) {
   let n = 0;
@@ -100,14 +107,16 @@ function open(
     over.read ?? (async () => slip({ reference: `REF${++n}`, amount: `${n}` })),
   );
   const fetchMessages = vi.fn(
-    async ({ after, limit }: { after: string; limit: number }) =>
-      new Map(
-        room
-          .filter((m) => BigInt(m.id) > BigInt(after))
-          .slice(0, limit)
-          .reverse()
-          .map((m) => [m.id, m]),
-      ),
+    async ({ after, limit, message }: Record<string, any>): Promise<any> =>
+      message
+        ? room.find((m) => m.id === message)
+        : new Map(
+            room
+              .filter((m) => BigInt(m.id) > BigInt(after))
+              .slice(0, limit)
+              .reverse()
+              .map((m) => [m.id, m]),
+          ),
   );
   const channel = {
     id: ROOM,
@@ -167,10 +176,13 @@ function open(
       channelId: ROOM,
       summaryChannelId: over.summary ? SUMMARY : undefined,
       ownerNames: ["สมชาย จริงใจ"],
+      ownAccounts: [],
+      mailWebhookId: over.readMail && HOOK,
     },
-    db,
+    db: over.db ?? db,
     close,
     readSlip: read,
+    readMail: over.readMail ?? vi.fn(),
     proc,
   });
   return {
@@ -200,6 +212,34 @@ function open(
   };
 }
 const saved = async () => (await listTransactions(db, {})).length;
+
+/** ข้อความจากสคริปต์ของ Google ที่มีอีเมลหนึ่งฉบับ */
+const bankMail = (n: string, mailId = `mail${n}`) =>
+  message(n, {
+    webhookId: HOOK,
+    author: { id: HOOK, bot: true },
+    attachments: new Map([
+      [
+        "f1",
+        {
+          id: "f1",
+          name: `mail-${mailId}.txt`,
+          size: 900,
+          url: `https://cdn.test/${mailId}.txt`,
+        },
+      ],
+    ]),
+  });
+/** ลิงก์ .txt ได้ไฟล์อีเมลตามชื่อ ที่เหลือได้รูปสลิป */
+const serveMails = () =>
+  vi.stubGlobal("fetch", async (url: any) => {
+    if (!String(url).endsWith(".txt")) return new Response(PNG);
+    const { from, receivedAt, subject, text } = mails.scbOut.mail;
+    const id = String(url).split("/").at(-1)!.replace(".txt", "");
+    return new Response(
+      `id: ${id}\nfrom: ${from}\nreceived: ${receivedAt.toISOString()}\nsubject: ${subject}\n\n${text}`,
+    );
+  });
 
 describe("เริ่มบอท", () => {
   it("พร้อมแล้วลงทะเบียน คำสั่งครบ เฉพาะเซิร์ฟเวอร์ที่ตั้งไว้", async () => {
@@ -244,6 +284,25 @@ describe("เริ่มบอท", () => {
     await vi.waitFor(() => expect(bot.close).toHaveBeenCalled());
     expect(bot.proc.exitCode).toBe(1);
   });
+  it("คนอื่นเห็นห้องสลิปโดยไม่ใช่ทุกคน ก็เตือน และยังอ่านสลิปตามปกติ", async () => {
+    const bot = open({ serverOwner: "9" });
+    await bot.ready();
+    await vi.waitFor(() =>
+      expect(lines.join("\n")).toContain("เจ้าของเซิร์ฟเวอร์ เห็นห้อง #สลิป"),
+    );
+    bot.receive(message("10"));
+    await vi.waitFor(async () => expect(await saved()).toBe(1));
+    await bot.stop(0);
+  });
+  it("ถาม Discord ไม่ได้ว่าใครเห็นห้อง บอทยังเปิดได้", async () => {
+    const bot = open({ guildDown: true });
+    await bot.ready();
+    await vi.waitFor(() =>
+      expect(lines.join("\n")).toContain("ตรวจไม่ได้ว่าใครเห็นห้อง #สลิป"),
+    );
+    expect(lines.join("\n")).toContain("พร้อมใช้งาน");
+    await bot.stop(0);
+  });
   it("เตือนเมื่อคนอื่นในเซิร์ฟเวอร์เห็นห้องสลิป", async () => {
     const bot = open({ memberCount: 5, publicRoom: true });
     await bot.ready();
@@ -263,6 +322,245 @@ describe("เริ่มบอท", () => {
     await bot.start();
     await vi.waitFor(() => expect(bot.close).toHaveBeenCalled());
     expect(lines.join("\n")).toContain(shown);
+    expect(bot.proc.exitCode).toBe(1);
+  });
+});
+
+describe("อีเมลธนาคาร", () => {
+  const WRONG_HOOK = "MAIL_WEBHOOK_ID ไม่ตรง";
+  const warned = () => lines.filter((line) => line.includes(WRONG_HOOK));
+  const elsewhere = { webhookId: "999", author: { id: "999", bot: true } };
+  it("ตอนเปิดบอทบอกว่าเปิดอ่านอีเมลอยู่หรือไม่", async () => {
+    const on = open({ readMail: async () => mails.scbOut.answer });
+    await on.ready();
+    await on.stop(0);
+    expect(lines.join("\n")).toContain("เปิดอ่านอีเมลธนาคาร");
+    expect(lines.join("\n")).not.toContain("ไม่ได้ใส่ MAIL_WEBHOOK_ID");
+
+    lines = [];
+    const off = open();
+    await off.ready();
+    await off.stop(0);
+    expect(lines.join("\n")).toContain("ไม่ได้ใส่ MAIL_WEBHOOK_ID");
+    expect(lines.join("\n")).not.toContain("เปิดอ่านอีเมลธนาคาร");
+  });
+  it("ใส่ id ของ webhook ผิดตัว บอกครั้งเดียวทันทีที่มีข้อความจากสคริปต์ และไม่อ่าน", async () => {
+    const readMail = vi.fn(async () => mails.scbOut.answer);
+    const bot = open({ readMail });
+    await bot.ready();
+    bot.receive(
+      message("10", {
+        ...elsewhere,
+        content: "heartbeat ติดตั้งแล้ว",
+        attachments: new Map(),
+      }),
+    );
+    expect(warned()).toHaveLength(1);
+    const mail = { ...bankMail("11"), ...elsewhere };
+    bot.receive(mail);
+    bot.receive(message("12"));
+    await vi.waitFor(async () => expect(await saved()).toBe(1));
+    await bot.stop(0);
+    expect(warned()).toHaveLength(1);
+    expect(warned()[0]).not.toMatch(/999|https|\d{5}/);
+    expect(readMail).not.toHaveBeenCalled();
+    expect(mail.reply).not.toHaveBeenCalled();
+  });
+  it("อีเมลจาก webhook ผิดตัวที่ค้างอยู่ก่อนเปิดบอท ก็บอก", async () => {
+    await setState(db, "last_message_id", "200000000000000000");
+    room.push({ ...bankMail("10"), ...elsewhere });
+    const bot = open({ readMail: async () => mails.scbOut.answer });
+    await bot.ready();
+    await vi.waitFor(() => expect(warned()).toHaveLength(1));
+    await bot.stop(0);
+  });
+  it.each<[string, boolean, () => any]>([
+    ["webhook ที่ถูกตัว", true, () => bankMail("10")],
+    [
+      "webhook อื่นที่ไม่ได้ส่งอีเมล",
+      true,
+      () => message("10", { ...elsewhere, content: "สวัสดี" }),
+    ],
+    [
+      "ห้องอื่น",
+      true,
+      () => ({ ...bankMail("10"), ...elsewhere, channelId: "9" }),
+    ],
+    [
+      "เจ้าของส่งไฟล์ชื่อเดียวกันเอง",
+      true,
+      () => ({
+        ...bankMail("10"),
+        webhookId: null,
+        author: { id: OWNER, bot: false },
+      }),
+    ],
+    ["ไม่ได้เปิดใช้", false, () => ({ ...bankMail("10"), ...elsewhere })],
+  ])("ไม่เตือนเรื่อง webhook: %s", async (_, enabled, make) => {
+    serveMails();
+    const bot = open({
+      readMail: enabled ? async () => mails.scbOut.answer : undefined,
+    });
+    await bot.ready();
+    bot.client.emit(Events.MessageCreate, make());
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    await bot.stop(0);
+    expect(warned()).toEqual([]);
+  });
+  const outOfQuota = () =>
+    Promise.reject(Object.assign(new Error("429"), { status: 429 }));
+  it("อีเมลจากสคริปต์ถูกอ่านทันที และไม่กลายเป็นรายการ", async () => {
+    serveMails();
+    const bot = open({ readMail: async () => mails.scbOut.answer });
+    await bot.ready();
+    const m = bankMail("10");
+    bot.receive(m);
+    await vi.waitFor(() => expect(m.reply).toHaveBeenCalled());
+    expect(m.reply.mock.calls[0]![0].content).toContain("ยังไม่ได้บันทึก");
+    await bot.stop(0);
+    expect(await saved()).toBe(0);
+    expect(await db.select().from(bankMails)).toMatchObject([
+      { mailId: "mail10", outcome: "watched" },
+    ]);
+  });
+  it.each([
+    ["เงียบ 27 ชั่วโมง เตือนในห้องสรุป", "2026-12-30T05:00:00+07:00", true, 1],
+    ["เพิ่งได้ยินเมื่อวาน ไม่เตือน", "2026-12-30T12:00:00+07:00", true, 0],
+    ["ไม่ได้เปิดใช้ ไม่เตือน", "2026-12-30T05:00:00+07:00", false, 0],
+  ])("สคริปต์%s", async (_, seen, enabled, times) => {
+    vi.useFakeTimers({
+      now: new Date("2026-12-31T08:00:00+07:00"),
+      toFake: ["Date", "setInterval", "clearInterval"],
+    });
+    await setState(db, "last_mail_seen", new Date(seen).toISOString());
+    const bot = open({
+      summary: true,
+      readMail: enabled ? async () => mails.scbOut.answer : undefined,
+    });
+    await bot.ready();
+    await vi.waitFor(() => expect(bot.summary).toHaveBeenCalled());
+    await bot.stop(0);
+    vi.useRealTimers();
+    expect(
+      bot.summary.mock.calls.filter(([b]) => /เงียบมา/.test(b.content)),
+    ).toHaveLength(times);
+  });
+  it("ไม่ได้ใส่ MAIL_WEBHOOK_ID ข้อความจาก webhook ไม่ปลุกบอท", async () => {
+    const bot = open();
+    await bot.ready();
+    await vi.waitFor(async () =>
+      expect(await getState(db, "last_message_id")).not.toBeNull(),
+    );
+    const position = await getState(db, "last_message_id");
+    bot.receive(bankMail("11"));
+    // ให้เวลาพอที่บอทจะอ่านห้องและเลื่อนตำแหน่ง ถ้ามันถูกปลุก
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    expect(await getState(db, "last_message_id")).toBe(position);
+    await bot.stop(0);
+    expect(await getState(db, "last_mail_seen")).toBeNull();
+  });
+  it("โควตาหมด สลิปยังอ่านต่อได้ และอ่านอีเมลที่ค้างเองเมื่อโควตากลับมา", async () => {
+    serveMails();
+    let ok = false;
+    const bot = open({
+      readMail: async () => (ok ? mails.scbOut.answer : outOfQuota()),
+    });
+    await bot.ready();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const m = bankMail("12");
+    bot.receive(m);
+    await vi.waitFor(() => expect(m.reply).toHaveBeenCalledTimes(1));
+    expect(m.reply.mock.calls[0]![0].content).toContain("จะลองใหม่เอง");
+
+    await vi.advanceTimersByTimeAsync(30_000);
+    await vi.waitFor(() => expect(lines.join("\n")).toContain("รออ่าน 1 ฉบับ"));
+    expect(m.reply).toHaveBeenCalledTimes(1);
+    ok = true;
+    await vi.advanceTimersByTimeAsync(5 * 60_000);
+    await vi.waitFor(() => expect(m.reply).toHaveBeenCalledTimes(2));
+    vi.useRealTimers();
+    await bot.stop(0);
+  });
+  it("ปิดบอทตอนที่มีอีเมลค้าง เปิดใหม่แล้วอ่านต่อ", async () => {
+    serveMails();
+    const first = open({ readMail: outOfQuota });
+    await first.ready();
+    const m = bankMail("13");
+    first.receive(m);
+    await vi.waitFor(() => expect(m.reply).toHaveBeenCalledTimes(1));
+    await first.stop(0);
+
+    const second = open({ readMail: async () => mails.scbOut.answer });
+    await second.ready();
+    await vi.waitFor(() => expect(m.reply).toHaveBeenCalledTimes(2));
+    await second.stop(0);
+  });
+  it("โควตาหมดพร้อมอีเมล 20 ฉบับ ไม่ถาม AI ทุกฉบับ นัดอ่านใหม่เร็ว และสลิปที่ตามมาไม่ต้องรอ", async () => {
+    serveMails();
+    await setState(db, "last_message_id", "200000000000000000");
+    const many = Array.from({ length: 20 }, (_, n) => bankMail(`${30 + n}`));
+    room.push(...many, message("50"));
+    const readMail = vi.fn(outOfQuota);
+    const bot = open({ readMail });
+    await bot.ready();
+    await vi.waitFor(() => expect(many[19].reply).toHaveBeenCalled());
+    await vi.waitFor(() =>
+      expect(lines.join("\n")).toContain("รออ่าน 20 ฉบับ"),
+    );
+    expect(readMail).toHaveBeenCalledTimes(2);
+    expect(await saved()).toBe(1);
+    expect(bot.read.mock.invocationCallOrder[0]).toBeLessThan(
+      readMail.mock.invocationCallOrder[1]!,
+    );
+    const waits = lines
+      .filter((line) => line.startsWith("อ่านอีเมลธนาคารที่ค้างไม่สำเร็จ"))
+      .map((line) => Number(/ใน (\d+) วินาที/.exec(line)![1]));
+    expect(Math.max(...waits)).toBeLessThanOrEqual(60);
+    await bot.stop(0);
+  });
+  it("ปิดบอทระหว่างไล่อ่านฉบับที่ค้าง ไม่เริ่มฉบับถัดไป เปิดใหม่แล้วอ่านต่อจนครบ", async () => {
+    serveMails();
+    const many = ["60", "61", "62"].map((n) => bankMail(n));
+    room.push(...many);
+    for (const m of many)
+      await db.insert(bankMails).values({
+        mailId: [...m.attachments.values()][0].name.slice(5, -4),
+        messageId: m.id,
+        outcome: "waiting",
+      });
+    await setState(db, "last_message_id", "200000000000000099");
+    let stopped: Promise<void> | undefined;
+    const readMail = vi.fn(async () => {
+      stopped ??= first.stop(0);
+      return mails.scbOut.answer;
+    });
+    const first = open({ readMail });
+    await first.ready();
+    await vi.waitFor(() => expect(stopped).toBeDefined());
+    await stopped;
+    expect(readMail).toHaveBeenCalledTimes(1);
+
+    const second = open({ readMail: async () => mails.scbOut.answer });
+    await second.ready();
+    await vi.waitFor(async () =>
+      expect((await db.select().from(bankMails)).map((r) => r.outcome)).toEqual(
+        ["watched", "watched", "watched"],
+      ),
+    );
+    await second.stop(0);
+    for (const m of many) expect(m.reply).toHaveBeenCalledTimes(1);
+  });
+  it("ยังไม่ได้เพิ่มตาราง บอกให้รัน db:migrate แล้วหยุด แทนที่จะค้างทุกสลิป", async () => {
+    const old = await testDb();
+    await old.execute("drop table bank_mails");
+    const bot = open({ readMail: async () => mails.scbOut.answer, db: old });
+    await bot.start();
+    bot.client.emit(Events.ClientReady, {
+      user: { tag: "x" },
+      application: { commands: { set: bot.setCommands } },
+    });
+    await vi.waitFor(() => expect(bot.close).toHaveBeenCalled());
+    expect(lines.join("\n")).toContain("npm run db:migrate");
     expect(bot.proc.exitCode).toBe(1);
   });
 });
@@ -325,6 +623,25 @@ describe("รับข้อความ", () => {
     expect(m.reply).not.toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(30_000);
     await vi.waitFor(() => expect(m.reply).toHaveBeenCalled());
+    vi.useRealTimers();
+    await bot.stop(0);
+  });
+  it("ส่งสลิปหลายใบตอนเน็ตหลุด เน็ตกลับมาแล้วอ่านครบใน 30 วินาที ไม่ใช่ 30 นาที", async () => {
+    const bot = open();
+    await bot.ready();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const online = bot.fetchMessages.getMockImplementation()!;
+    bot.fetchMessages.mockRejectedValue(new Error("เน็ตหลุด"));
+    const slips = ["41", "42", "43", "44", "45"].map((id) => message(id));
+    for (const m of slips) bot.receive(m);
+    await vi.waitFor(() =>
+      expect(lines.filter((l) => l.includes("จะลองใหม่ใน"))).toHaveLength(5),
+    );
+    bot.fetchMessages.mockImplementation(online);
+    await vi.advanceTimersByTimeAsync(30_000);
+    await vi.waitFor(() => {
+      for (const m of slips) expect(m.reply).toHaveBeenCalled();
+    });
     vi.useRealTimers();
     await bot.stop(0);
   });

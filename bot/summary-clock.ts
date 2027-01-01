@@ -3,6 +3,7 @@ import { dayKey } from "../lib/dates";
 import type { Db } from "../lib/db/client";
 import { drawBars } from "./chart";
 import { Retrier } from "./inbox";
+import { sendSilenceWarning } from "./mail-alive";
 import { reportDay, sendMailReport } from "./mail-report";
 import type { SerialQueue } from "./queue";
 import { sendRecurringReminders } from "./recurring";
@@ -16,6 +17,8 @@ type SummaryClockDeps = {
   rooms: Rooms;
   /** ตั้งห้องสรุปไว้หรือไม่ */
   enabled: boolean;
+  /** เปิดอ่านอีเมลธนาคารไว้ จึงควรได้ยินจากสคริปต์ทุกวัน */
+  expectsMail: boolean;
   /** อ่านสลิปที่ค้างในห้องให้หมด */
   readPending: () => Promise<unknown>;
   isStopping: () => boolean;
@@ -28,6 +31,7 @@ export function createSummaryClock({
   queue,
   rooms,
   enabled,
+  expectsMail,
   readPending,
   isStopping,
   logError,
@@ -73,6 +77,11 @@ export function createSummaryClock({
           ["คำเตือนรายการประจำ", () => sendRecurringReminders(db, send)],
           ["รายงานเทียบอีเมล", () => sendMailReport(db, send)],
         ];
+        if (expectsMail)
+          jobs.push([
+            "คำเตือนว่าสคริปต์อีเมลเงียบ",
+            () => sendSilenceWarning(db, send),
+          ]);
         // ทำครบทุกงานแม้มีงานที่พลาด รอบที่ลองใหม่ส่งเฉพาะที่ค้าง เพราะแต่ละงานจำสิ่งที่ส่งแล้วไว้เอง
         const errors = new Map<string, unknown>();
         for (const [name, run] of jobs) {

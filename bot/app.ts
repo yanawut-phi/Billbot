@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { Events, type Client, type Message } from "discord.js";
 import type { Db } from "../lib/db/client";
 import { describeError } from "../lib/errors";
+import type { MailReader } from "../lib/mail/read";
 import type { SlipReader } from "../lib/slips/read";
 import { budgetCommandDefinition, sendBudgetAlerts } from "./budget";
 import type { Config } from "./config";
@@ -24,10 +25,13 @@ export type BotDeps = {
     | "channelId"
     | "summaryChannelId"
     | "ownerNames"
+    | "ownAccounts"
+    | "mailWebhookId"
   >;
   db: Db;
   close: () => Promise<void>;
   readSlip: SlipReader;
+  readMail: MailReader;
   /** แยกไว้ให้เทสต์ดูผลได้โดยไม่ปิดตัวเอง */
   proc?: { exitCode?: number | string | null; exit(): void };
 };
@@ -48,6 +52,7 @@ export function createBot({
   db,
   close,
   readSlip,
+  readMail,
   proc = process,
 }: BotDeps) {
   const queue = new SerialQueue();
@@ -55,14 +60,28 @@ export function createBot({
   const rooms = createRooms(client, config);
   const { slipChannel } = rooms;
 
-  const { processMessage, onInteraction } = createHandlers({
+  const handlers = createHandlers({
     db,
     config,
     queue,
     slipChannel,
     logError,
     readSlip,
+    readMail,
+    onWaiting: () =>
+      mailRetrier.defer(new Error("โควตา AI หรือเครือข่ายมีปัญหา")),
+    isStopping: () => !!stopping,
   });
+
+  /** ทำงานซ้ำเองเมื่อพลาด และบอกใน log ว่าจะลองใหม่เมื่อไร */
+  const retrying = (name: string, job: () => Promise<unknown>) =>
+    new Retrier(job, (error, delay) => {
+      if (stopping) return;
+      logError(error);
+      console.error(
+        `${name}ไม่สำเร็จ จะลองใหม่ใน ${Math.round(delay / 1000)} วินาที`,
+      );
+    });
 
   // ---------- อ่านข้อความในห้อง ----------
 
@@ -79,7 +98,7 @@ export function createBot({
         ).messages.fetch({ after, limit: PAGE_SIZE, cache: false })
       ).values(),
     ],
-    handle: async (message) => void (await processMessage(message)),
+    handle: async (message) => void (await handlers.processMessage(message)),
     onReplaced: () => {
       console.error("มีบอทอีกตัวเปิดขึ้นมาแทนแล้ว ตัวนี้จึงหยุดทำงาน");
       void stop(0);
@@ -90,17 +109,15 @@ export function createBot({
       await inbox.sync(seen);
       await checkBudgets();
     });
-  const retrier = new Retrier(
-    () => readRoom(),
-    (error, delay) => {
-      if (stopping) return;
-      logError(error);
-      console.error(
-        `อ่านข้อความในห้องไม่สำเร็จ จะลองใหม่ใน ${Math.round(delay / 1000)} วินาที`,
-      );
-    },
-  );
+  const retrier = retrying("อ่านข้อความในห้อง", () => readRoom());
   const sync = (seen?: Message) => retrier.run(() => readRoom(seen));
+
+  /** ฉบับที่ค้างเพราะโควตาหมดหรือเน็ตหลุด แยกจากการอ่านห้อง สลิปจะได้ไม่ต้องรอ */
+  const mailRetrier = retrying("อ่านอีเมลธนาคารที่ค้าง", () =>
+    queue.add(async () => {
+      if (!stopping) await handlers.readWaitingMails();
+    }),
+  );
 
   // ---------- เตือนงบ ----------
 
@@ -119,6 +136,7 @@ export function createBot({
     queue,
     rooms,
     enabled: !!config.summaryChannelId,
+    expectsMail: !!config.mailWebhookId,
     readPending: () => inbox.sync(),
     isStopping: () => !!stopping,
     logError,
@@ -135,8 +153,10 @@ export function createBot({
       inbox.stop();
       summaryClock.stop();
       retrier.cancel();
+      mailRetrier.cancel();
       await waitAtMost(15_000, queue.idle());
       retrier.cancel();
+      mailRetrier.cancel();
       summaryClock.stop();
       const disconnect = async () => {
         await client.destroy().catch(logError);
@@ -162,6 +182,7 @@ export function createBot({
       try {
         const channel = await slipChannel();
         rooms.checkPermissions(channel, TO_READ_SLIPS);
+        void rooms.warnOutsiders(channel);
         await ready.application.commands.set(
           [
             slipCommandDefinition,
@@ -171,6 +192,7 @@ export function createBot({
           ],
           config.guildId,
         );
+        await handlers.prepareMails();
         await inbox.claim();
         console.log(
           `บอท ${ready.user.tag} พร้อมใช้งานในห้อง #${channel.name} (กด Ctrl+C เพื่อหยุด)`,
@@ -185,11 +207,13 @@ export function createBot({
       }
       // เริ่มฟังหลังพร้อมแล้วเท่านั้น ข้อความที่มาก่อนหน้านี้จะถูกดึงมาอ่านใน sync รอบแรก
       client.on(Events.MessageCreate, (message) => {
-        if (message.channelId === config.channelId && !message.author.bot)
-          void sync(message);
+        const fromUser =
+          message.channelId === config.channelId && !message.author.bot;
+        if (fromUser || handlers.isBankMail(message)) void sync(message);
+        else handlers.checkWebhook(message);
       });
       client.on(Events.InteractionCreate, async (interaction) => {
-        await onInteraction(interaction);
+        await handlers.onInteraction(interaction);
         if (interaction.user.id === config.ownerId)
           await queue.add(checkBudgets);
       });
@@ -197,6 +221,7 @@ export function createBot({
       client.on(Events.ShardReady, () => void sync());
       client.on(Events.ShardResume, () => void sync());
       await sync();
+      if (config.mailWebhookId) void mailRetrier.run();
       summaryClock.start();
     });
 

@@ -5,7 +5,7 @@ import {
   OverwriteType,
   PermissionFlagsBits,
 } from "discord.js";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { createRooms } from "../bot/rooms";
 
 const GUILD = "100000000000000001";
@@ -39,7 +39,7 @@ type Server = {
 };
 
 /** ใช้ตัวคำนวณสิทธิ์จริงของ discord.js จำลองเฉพาะคำตอบจากเซิร์ฟเวอร์ */
-function outsiders({
+function open({
   everyone = ViewChannel,
   role,
   holders = 1,
@@ -122,13 +122,18 @@ function outsiders({
       },
     ],
   });
-  return createRooms(client, {
+  const rooms = createRooms(client, {
     ownerId: OWNER,
     guildId: GUILD,
     channelId: ROOM,
     summaryChannelId: ROOM,
-  }).outsiders(client.channels.cache.get(thread ? THREAD : ROOM));
+  });
+  return { rooms, channel: client.channels.cache.get(thread ? THREAD : ROOM) };
 }
+const outsiders = (server: Server) => {
+  const { rooms, channel } = open(server);
+  return rooms.outsiders(channel);
+};
 /** ห้องส่วนตัวที่ให้เห็นแค่เจ้าของกับบอท */
 const PRIVATE: Overwrite[] = [
   { id: GUILD, deny: ViewChannel },
@@ -246,5 +251,48 @@ describe("ใครเห็นห้องนอกจากเจ้าขอ�
     await expect(
       outsiders({ overwrites: PRIVATE, down: true }),
     ).rejects.toThrow("503");
+  });
+});
+
+describe("เตือนใน log เมื่อคนอื่นเห็นห้องสลิป", () => {
+  afterEach(() => void vi.restoreAllMocks());
+  /** ตรวจแบบเดียวกับตอนเปิดบอท แล้วคืนข้อความที่เตือน */
+  async function warnings(server: Server): Promise<string[]> {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const { rooms, channel } = open(server);
+    rooms.checkPermissions(channel, {});
+    await rooms.warnOutsiders(channel);
+    return warn.mock.calls.map(([line]) => String(line));
+  }
+  it("ห้องส่วนตัวไม่เตือน", async () => {
+    expect(await warnings({ overwrites: PRIVATE })).toEqual([]);
+  });
+  it.each<[string, Server, string]>([
+    [
+      "เพื่อนที่เพิ่มไว้รายคน",
+      { overwrites: [...PRIVATE, { id: FRIEND, allow: ViewChannel }] },
+      "คนที่เพิ่มไว้ในห้อง",
+    ],
+    [
+      "เพื่อนที่เห็นผ่าน role",
+      { role: Administrator, overwrites: PRIVATE },
+      "คนใน role เพื่อน",
+    ],
+    ["ห้องเปิด", {}, "ทุกคนในเซิร์ฟเวอร์"],
+    [
+      "มีคนเข้าเซิร์ฟเวอร์หลังเปิดบอท",
+      { remembered: 2, members: 3 },
+      "ทุกคนในเซิร์ฟเวอร์",
+    ],
+  ])("%s เตือนครั้งเดียว", async (_, server, who) => {
+    const lines = await warnings(server);
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toContain(`${who} เห็นห้อง #summary`);
+    expect(lines[0]).toContain("ควรตั้งเป็นห้องส่วนตัว");
+  });
+  it("ถาม Discord ไม่ได้ บอกว่าตรวจไม่ได้ และไม่โยน error", async () => {
+    const lines = await warnings({ overwrites: PRIVATE, down: true });
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toContain("ตรวจไม่ได้ว่าใครเห็นห้อง #summary");
   });
 });

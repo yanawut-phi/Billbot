@@ -5,6 +5,7 @@ import {
   type GuildTextBasedChannel,
   type Role,
 } from "discord.js";
+import { describeError } from "../lib/errors";
 import type { Config } from "./config";
 import { plain } from "./ui";
 
@@ -103,12 +104,26 @@ export function createRooms(
       throw new Error(
         `บอทขาดสิทธิ์ในห้อง #${channel.name}: ${missing.join(", ")}`,
       );
-    if (
-      channel.guild.memberCount > 2 &&
-      canView(channel, channel.guild.roles.everyone)
-    ) {
+    if (everyoneSees(channel)) warnSeenBy("ทุกคนในเซิร์ฟเวอร์", channel);
+  }
+
+  const everyoneSees = (channel: GuildTextBasedChannel) =>
+    channel.guild.memberCount > 2 &&
+    canView(channel, channel.guild.roles.everyone);
+  const warnSeenBy = (who: string, channel: GuildTextBasedChannel) =>
+    console.warn(
+      `คำเตือน: ${who} เห็นห้อง #${channel.name} รวมถึงข้อมูลการเงินในห้อง ควรตั้งเป็นห้องส่วนตัว`,
+    );
+
+  /** เตือนเรื่องเพื่อนรายคนหรือราย role ซึ่ง checkPermissions ไม่เห็น ถาม Discord ไม่ได้ก็ไม่ขวางการเปิดบอท */
+  async function warnOutsiders(channel: GuildTextBasedChannel): Promise<void> {
+    if (everyoneSees(channel)) return;
+    try {
+      const who = await outsiders(channel);
+      if (who) warnSeenBy(who, channel);
+    } catch (error) {
       console.warn(
-        `คำเตือน: ทุกคนในเซิร์ฟเวอร์เห็นห้อง #${channel.name} รวมถึงข้อมูลการเงินในห้อง ควรตั้งเป็นห้องส่วนตัว`,
+        `ตรวจไม่ได้ว่าใครเห็นห้อง #${channel.name}: ${describeError(error)}`,
       );
     }
   }
@@ -121,6 +136,7 @@ export function createRooms(
     checkPermissions,
     canAttach,
     outsiders,
+    warnOutsiders,
   };
 }
 export type Rooms = ReturnType<typeof createRooms>;

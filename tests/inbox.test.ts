@@ -145,3 +145,37 @@ it("พลาดแล้วลองใหม่เอง รอนานขึ
   await vi.advanceTimersByTimeAsync(60 * 60_000);
   expect(job).toHaveBeenCalledTimes(3);
 });
+
+it("ข้อความเข้ามาหลายใบตอนเน็ตหลุด ไม่เลื่อนนัดเดิมออกไป และนัดถัดไปยังรอนานขึ้น", async () => {
+  vi.useFakeTimers();
+  const job = vi.fn(() => Promise.reject(new Error("เน็ตหลุด")));
+  const delays: number[] = [];
+  const retrier = new Retrier(job, (_, ms) => delays.push(ms));
+  await retrier.run();
+  await vi.advanceTimersByTimeAsync(10_000);
+  for (let n = 0; n < 8; n++) await retrier.run();
+  expect(delays).toEqual([30_000, ...Array(8).fill(20_000)]);
+  await vi.advanceTimersByTimeAsync(20_000);
+  expect(job).toHaveBeenCalledTimes(10);
+  expect(delays.at(-1)).toBe(60_000);
+  // คอมหลับแล้วตื่นก่อนนัดจะทำงาน เวลาที่บอกต้องไม่ติดลบ
+  vi.setSystemTime(Date.now() + 8 * 60 * 60_000);
+  await retrier.run();
+  expect(delays.at(-1)).toBe(0);
+  retrier.cancel();
+});
+
+it("งานค้างหลายชิ้นใช้นัดเดียวกัน ไม่เลื่อนนัดออกไป และสำเร็จแล้วนัดใหม่ได้", async () => {
+  vi.useFakeTimers();
+  const job = vi.fn(async () => {});
+  const delays: number[] = [];
+  const retrier = new Retrier(job, (_, ms) => delays.push(ms));
+  for (let n = 0; n < 5; n++) retrier.defer(new Error("ค้าง"));
+  expect(delays).toEqual([30_000]);
+  expect(job).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(30_000);
+  expect(job).toHaveBeenCalledTimes(1);
+  retrier.defer(new Error("ค้างอีก"));
+  expect(delays).toEqual([30_000, 30_000]);
+  retrier.cancel();
+});

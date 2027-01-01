@@ -4,7 +4,7 @@ import type { Db } from "../lib/db/client";
 import { bankMails } from "../lib/db/schema";
 import { parseOwnAccounts } from "../lib/mail/accounts";
 import type { MailReading, MailTransaction } from "../lib/mail/check";
-import { needsReading, watchMail } from "../lib/mail/store";
+import { getMail, needsReading, watchMail } from "../lib/mail/store";
 import { listTransactions } from "../lib/transactions";
 import { clearDb, testDb } from "./helpers";
 
@@ -101,12 +101,17 @@ describe("จำอีเมลธนาคารที่อ่านแล้�
     expect(mail!.processedAt.getTime()).toBeGreaterThan(old.getTime());
   });
   it("อ่านเฉพาะฉบับที่ไม่เคยเห็นหรือยังรออยู่", async () => {
-    expect(await needsReading(db, MAIL.mailId)).toBe(true);
+    const needed = async (manual: boolean, mailId = MAIL.mailId) =>
+      needsReading(await getMail(db, mailId), manual);
+    expect(await needed(false)).toBe(true);
     await watchMail(db, MAIL, null, []);
-    expect(await needsReading(db, MAIL.mailId)).toBe(true);
+    expect(await needed(false)).toBe(true);
     await watchMail(db, MAIL, UNREADABLE, []);
-    expect(await needsReading(db, MAIL.mailId)).toBe(false);
-    expect(await needsReading(db, "ฉบับอื่น")).toBe(true);
+    expect(await needed(false)).toBe(false);
+    expect(await needed(true)).toBe(true);
+    expect(await needed(false, "ฉบับอื่น")).toBe(true);
+    await watchMail(db, MAIL, reading, []);
+    expect(await needed(true)).toBe(false);
   });
   it("ฉบับเดียวกันเข้ามาพร้อมกันหลายครั้ง นับเป็นฉบับเดียว", async () => {
     const results = await Promise.all(

@@ -59,6 +59,10 @@ export function loadConfig() {
     summaryChannelId: process.env.DISCORD_SUMMARY_CHANNEL_ID?.trim()
       ? discordId("DISCORD_SUMMARY_CHANNEL_ID")
       : undefined,
+    /** ไม่ใส่ก็ได้ บอทจะไม่อ่านอีเมลธนาคาร */
+    mailWebhookId: process.env.MAIL_WEBHOOK_ID?.trim()
+      ? discordId("MAIL_WEBHOOK_ID")
+      : undefined,
     geminiKey: required("GEMINI_API_KEY"),
     model: process.env.SLIP_MODEL?.trim(),
     ownerNames: ownerNames(),

@@ -61,7 +61,16 @@ export function ownAccountKind(
 
 /** ประเภทและหมวดของรายการจากอีเมล โอนระหว่างบัญชีตัวเองไม่ใช่รายรับหรือรายจ่าย */
 export function classifyMail(
-  { direction, bank, ownAccount, counterparty, category }: MailTransaction,
+  {
+    direction,
+    bank,
+    ownAccount,
+    counterparty,
+    category,
+  }: Pick<
+    MailTransaction,
+    "direction" | "bank" | "ownAccount" | "counterparty" | "category"
+  >,
   accounts: OwnAccount[],
 ): { type: TxType; category: Category } {
   const other = ownAccountKind(

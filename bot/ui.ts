@@ -27,13 +27,13 @@ import { formatBaht } from "../lib/money";
 import { isManual, NOTE_MAX } from "../lib/transactions";
 import { customId } from "./custom-id";
 
-const COLOR: Record<TxType, number> = {
+export const COLOR: Record<TxType, number> = {
   income: 0x1f8a5b,
   expense: 0xb4423c,
   transfer: 0x5b6b7a,
   pending: 0xd99a1c,
 };
-const SIGN: Record<TxType, string> = {
+export const SIGN: Record<TxType, string> = {
   income: "+",
   expense: "-",
   transfer: "",

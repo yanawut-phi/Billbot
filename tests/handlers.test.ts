@@ -45,9 +45,17 @@ function setup(
   const logError = vi.fn();
   const handlers = createHandlers({
     db: over.db ?? db,
-    config: { ownerId: OWNER, channelId: ROOM, ownerNames: ["สมชาย จริงใจ"] },
+    config: {
+      ownerId: OWNER,
+      channelId: ROOM,
+      ownerNames: ["สมชาย จริงใจ"],
+      ownAccounts: [],
+    },
     queue: new SerialQueue(),
     readSlip: read,
+    readMail: vi.fn(),
+    onWaiting: vi.fn(),
+    isStopping: () => false,
     slipChannel: async () => channel as any,
     logError,
     fetch: (over.file ?? (async () => new Response(PNG))) as typeof fetch,
@@ -197,6 +205,11 @@ describe("รูปแปลกๆ", () => {
       onInteraction(interaction("button", { customId: "retry:900:a" }));
     await retry();
     expect(sent(m, 1).content).toContain("ไม่ได้บันทึก");
+    // ลิงก์รูปของ Discord หมดอายุ จึงต้องถามใหม่ ไม่ใช้ข้อความที่จำไว้
+    expect(channel.messages.fetch).toHaveBeenLastCalledWith({
+      message: "900",
+      force: true,
+    });
     isSlip = true;
     await retry();
     expect(sent(m, 2).embeds).toHaveLength(1);

@@ -6,7 +6,8 @@ import {
 import type { Db } from "../lib/db/client";
 import { NOTE_MAX, updateTransaction } from "../lib/transactions";
 import type { SerialQueue } from "./queue";
-import type { Reply, SlipFlow } from "./slip-flow";
+import type { Reply } from "./messages";
+import type { SlipFlow } from "./slip-flow";
 
 export const slipCommandDefinition = new SlashCommandBuilder()
   .setName("slip")

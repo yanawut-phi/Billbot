@@ -26,7 +26,8 @@ import { createManualCommands } from "./manual";
 import type { SerialQueue } from "./queue";
 import { createRecurringCommand, recordRecurring } from "./recurring";
 import { createSlipCommand } from "./slip-command";
-import type { Reply, SlipFlow } from "./slip-flow";
+import type { Reply } from "./messages";
+import type { SlipFlow } from "./slip-flow";
 import { confirmDelete, editModal, GONE, txMessage } from "./ui";
 
 export type InteractionDeps = {
@@ -106,9 +107,12 @@ export function createInteractions(deps: InteractionDeps, flow: SlipFlow) {
       // คงปุ่มไว้ ถ้าบอทดับกลางทางจะได้กดใหม่ได้
       await interaction.update({ content: "กำลังลองอ่านใหม่…" });
       const found = await queue.add(async () => {
-        const original = await (
-          await deps.slipChannel()
-        ).messages.fetch(messageId);
+        const channel = await deps.slipChannel();
+        // ลิงก์ไฟล์ของ Discord หมดอายุ จึงไม่ใช้ข้อความที่จำไว้
+        const original = await channel.messages.fetch({
+          message: messageId,
+          force: true,
+        });
         return flow.processMessage(original, { attachmentId });
       });
       if (found) await interaction.message.delete().catch(logError);

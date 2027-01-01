@@ -1,9 +1,4 @@
-import {
-  DiscordAPIError,
-  type Attachment,
-  type Message,
-  type MessageCreateOptions,
-} from "discord.js";
+import type { Attachment, Message } from "discord.js";
 import type { Db } from "../lib/db/client";
 import { explainAiError } from "../lib/gemini";
 import { MAX_IMAGE_BYTES, sniffImage } from "../lib/slips/image";
@@ -14,6 +9,7 @@ import {
 } from "../lib/slips/ingest";
 import type { SlipImage, SlipReader } from "../lib/slips/read";
 import type { Config } from "./config";
+import { downloadFile, DownloadError, replyTo, type Reply } from "./messages";
 import { retryRow, txMessage } from "./ui";
 
 export type SlipFlowDeps = {
@@ -24,15 +20,8 @@ export type SlipFlowDeps = {
   fetch?: typeof fetch;
 };
 
-export type Reply = Pick<
-  MessageCreateOptions,
-  "content" | "embeds" | "components"
->;
-
 /** ไฟล์ที่ลองใหม่กี่ครั้งก็ไม่ได้ผล จึงไม่ต้องมีปุ่มลองใหม่ */
 class UnsupportedFileError extends SlipUnreadableError {}
-/** แยกจากข้อผิดพลาดของ Gemini ซึ่งใช้ชื่อ TimeoutError เหมือนกัน */
-class DownloadError extends Error {}
 
 const isImage = (a: Attachment) =>
   a.contentType?.startsWith("image/") ??
@@ -50,24 +39,11 @@ const imagesIn = (message: Message) =>
 /** จากรูปใน Discord จนได้ข้อความตอบกลับ: ดาวน์โหลด อ่าน บันทึก และตอบ */
 export function createSlipFlow(deps: SlipFlowDeps) {
   const { db, config, logError } = deps;
-  const download = deps.fetch ?? fetch;
-
-  async function downloadImage(url: string): Promise<Buffer> {
-    try {
-      const response = await download(url, {
-        signal: AbortSignal.timeout(30_000),
-      });
-      if (!response.ok) throw new Error(`สถานะ ${response.status}`);
-      return Buffer.from(await response.arrayBuffer());
-    } catch (cause) {
-      throw new DownloadError("โหลดรูปจาก Discord ไม่สำเร็จ", { cause });
-    }
-  }
 
   async function load(attachment: Attachment): Promise<SlipImage> {
     if (attachment.size > MAX_IMAGE_BYTES)
       throw new UnsupportedFileError("รูปใหญ่เกิน 7 MB ลองส่งเป็นภาพหน้าจอแทน");
-    const data = await downloadImage(attachment.url);
+    const data = await downloadFile(deps.fetch ?? fetch, attachment.url, "รูป");
     const mediaType = sniffImage(data);
     if (!mediaType)
       throw new UnsupportedFileError("รองรับเฉพาะรูป JPG, PNG และ WebP");
@@ -130,17 +106,6 @@ export function createSlipFlow(deps: SlipFlowDeps) {
     return "อ่านสลิปไม่สำเร็จ ดูสาเหตุได้ใน log ของบอท";
   }
 
-  /** ตอบไม่ได้เพราะข้อความผิดรูปแบบ ลองใหม่ก็ไม่ผ่าน จึงข้าม ส่วนเน็ตหลุดหรือไม่มีสิทธิ์ให้โยนต่อเพื่อกลับมาทำใหม่ */
-  async function replyTo(message: Message, body: Reply): Promise<void> {
-    try {
-      await message.reply({ ...body, failIfNotExists: false });
-    } catch (error) {
-      if (!(error instanceof DiscordAPIError) || error.status !== 400)
-        throw error;
-      logError(error);
-    }
-  }
-
   /**
    * manual คือเจ้าของกดลองใหม่เอง จึงอ่านรูปที่เคยมองว่าไม่ใช่สลิปอีกครั้ง
    * คืน false ถ้าไม่มีรูปให้อ่านในข้อความนี้
@@ -181,7 +146,7 @@ export function createSlipFlow(deps: SlipFlowDeps) {
             : retryRow(message.id, attachment.id);
         body = { content: explain(error), components };
       }
-      await replyTo(message, body);
+      await replyTo(message, body, logError);
     }
     return found;
   }
