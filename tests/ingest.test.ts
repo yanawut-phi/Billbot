@@ -393,6 +393,89 @@ describe("สลิปที่ส่งหลังกดบันทึกจ�
     });
     expect(await add("a1")).toMatchObject({ kind: "saved" });
   });
+  describe("อีเมลมาแล้วแต่ไม่ได้กดบันทึก", () => {
+    const waiting = (
+      mailId: string,
+      over: Partial<typeof bankMails.$inferInsert> = {},
+    ) =>
+      db.insert(bankMails).values({
+        mailId,
+        outcome: "watched",
+        direction: "out",
+        amountSatang: 1250_50,
+        occurredAt: new Date("2026-12-30T07:05:00Z"),
+        bank: "กสิกรไทย",
+        ownKind: "saving",
+        ...over,
+      });
+    const links = async () =>
+      Object.fromEntries(
+        (await db.select().from(bankMails)).map((m) => [
+          m.mailId,
+          m.transactionId,
+        ]),
+      );
+    const savedId = async (...args: Parameters<typeof add>) => {
+      const result = await add(...args);
+      expect(result.kind).toBe("saved");
+      return (result as { tx: { id: string } }).tx.id;
+    };
+
+    it("จำว่าสลิปเป็นรายการเดียวกัน ยอดจึงหักจากบัญชีเดียวกับในอีเมล", async () => {
+      await waiting("m1");
+      const id = await savedId("a1");
+      expect(await links()).toEqual({ m1: id });
+      expect(await loadOverview(db, "2026-12-30")).toMatchObject({
+        ready: 0,
+        saved: -1250_50,
+      });
+      expect((await recordMail(db, "m1", "อาหาร", []))!.how).toBe("recorded");
+      expect(await all()).toHaveLength(1);
+    });
+    it("หลายฉบับเลือกฉบับที่เวลาใกล้ที่สุด และจำฉบับเดียว", async () => {
+      await waiting("far", { occurredAt: new Date("2026-12-30T07:04:00Z") });
+      await waiting("near", { occurredAt: new Date("2026-12-30T07:05:20Z") });
+      const id = await savedId("a1");
+      expect(await links()).toEqual({ far: null, near: id });
+    });
+    it("โอนให้ตัวเองเป็นคู่ได้ทั้งฉบับขาออกและขาเข้า", async () => {
+      await waiting("out");
+      await waiting("in", { direction: "in", bank: "ออมสิน" });
+      const own = { name: "นาย สมชาย จ***", bank: "ออมสิน" };
+      const id = await savedId("a1", { receiver: own });
+      expect(await links()).toEqual({ out: id, in: id });
+    });
+    it.each<
+      [string, Partial<typeof bankMails.$inferInsert>, Partial<SlipData>]
+    >([
+      ["ยอดไม่เท่ากัน", { amountSatang: 1250_51 }, {}],
+      ["ห่างกันเกินสองนาที", {}, { minute: 8 }],
+      ["คนละธนาคาร", { bank: "ไทยพาณิชย์" }, {}],
+      ["เป็นเงินเข้า", { direction: "in" }, {}],
+      ["อีเมลอ่านเวลาไม่ออก", { timeGuessed: true }, {}],
+      [
+        "สลิปอ่านเวลาไม่ออก",
+        { occurredAt: new Date("2026-12-29T17:00:00Z") },
+        { hour: null, minute: null },
+      ],
+    ])("%s ไม่ถือว่าเป็นคู่กัน", async (_, mail, data) => {
+      await waiting("m1", mail);
+      await savedId("a1", data);
+      expect(await links()).toEqual({ m1: null });
+    });
+    it("จ่ายเท่ากันใกล้กัน สลิปใบที่สองไม่แย่งอีเมลที่มีคู่แล้ว", async () => {
+      await waiting("m1");
+      const first = await savedId("a1");
+      await savedId("a2", { minute: 6, reference: "0163-9999 7777XYZ" });
+      expect(await links()).toEqual({ m1: first });
+    });
+    it("สลิปซ้ำไม่แย่งอีเมลของรายการอื่น", async () => {
+      await savedId("a1");
+      await waiting("m1");
+      expect((await add("a2")).kind).toBe("duplicate");
+      expect(await links()).toEqual({ m1: null });
+    });
+  });
   it("ยังไม่ได้เพิ่มตารางอีเมล สลิปยังบันทึกได้", async () => {
     const old = await testDb();
     await old.execute(sql`drop table bank_mails`);

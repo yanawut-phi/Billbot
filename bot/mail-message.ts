@@ -1,5 +1,5 @@
 import { ButtonStyle, EmbedBuilder } from "discord.js";
-import { kindLabel } from "../lib/categories";
+import { kindLabel, type TxType } from "../lib/categories";
 import { formatDateTime } from "../lib/dates";
 import {
   accountLabel,
@@ -7,7 +7,7 @@ import {
   type OwnAccount,
 } from "../lib/mail/accounts";
 import type { MailReading } from "../lib/mail/check";
-import type { MailPlan } from "../lib/mail/record";
+import { isAtSavings, type MailPlan } from "../lib/mail/record";
 import { formatBaht } from "../lib/money";
 import { customId } from "./custom-id";
 import type { Reply } from "./messages";
@@ -21,6 +21,12 @@ const join = (...parts: (string | null | undefined)[]) =>
 /** ใช้ทั้งก่อนและหลังกดบันทึก เจ้าของจะได้รู้ว่าหมวดไม่ได้มาจาก AI */
 export const rememberedNote = (category: string) =>
   `ใช้หมวด${category} ตามที่คุณเคยแก้ให้ผู้รับนี้`;
+
+/** ไม่บอกแล้วเจ้าของจะสงสัยว่าทำไมคงเหลือไม่เปลี่ยน */
+export const savingsNote = (type: TxType) =>
+  type === "expense"
+    ? "จ่ายจากบัญชีออม จึงหักจากเงินออม ไม่ใช่คงเหลือ"
+    : "รับเข้าบัญชีออม จึงเพิ่มในเงินออม ไม่ใช่คงเหลือ";
 
 function status(plans: MailPlan[]): string {
   const left = plans.filter((plan) => !plan.recorded).length;
@@ -121,7 +127,9 @@ function embedOf(
 function notesOf(plan: MailPlan, accounts: OwnAccount[]): string[] {
   const { mail, kind, recorded, merge, similar } = plan;
   const { bank, ownAccount } = mail;
+  const { type } = recorded ?? kind;
   const notes = [
+    isAtSavings(mail, type) && savingsNote(type),
     mail.timeGuessed &&
       "อ่านวันเวลาในอีเมลไม่ออก เวลาที่เห็นจึงอาจไม่ตรง และเทียบกับสลิปไม่ได้",
     !recorded && plan.remembered && rememberedNote(kind.category),

@@ -12,6 +12,7 @@ const save = (day: string, total: number) =>
   row(day, "transfer", total, "เงินออม");
 const withdraw = (day: string, total: number) =>
   row(day, "transfer", total, "ถอนเงินออม");
+const atSavings = <T>(r: T) => ({ ...r, atSavings: true });
 const last = (rows: Parameters<typeof replay>[0]) => replay(rows).at(-1);
 
 describe("คงเหลือและเงินออม", () => {
@@ -103,6 +104,67 @@ describe("คงเหลือและเงินออม", () => {
         // ยังมีเงินออมอยู่ คงเหลือต้องไม่ติดลบ
         if (day.saved > 0) expect(day.ready).toBeGreaterThanOrEqual(0);
       }
+      const end = last(rows)!;
+      expect(end.ready + end.saved).toBe(total);
+    }
+  });
+  it("จ่ายจากบัญชีออมหักจากเงินออม คงเหลือไม่เปลี่ยน", () => {
+    const before = [
+      row("2026-12-01", "transfer", 3000, "ยอดยกมา"),
+      row("2026-12-01", "transfer", 10000, "เงินออมยกมา"),
+    ];
+    const paid = row("2026-12-02", "expense", 500);
+    expect(last([...before, atSavings(paid)])).toEqual({
+      day: "2026-12-02",
+      ready: 3000,
+      saved: 9500,
+      pulled: 0,
+    });
+    expect(last([...before, paid])).toMatchObject({
+      ready: 2500,
+      saved: 10000,
+    });
+  });
+  it("รับเข้าบัญชีออมเพิ่มในเงินออม คงเหลือไม่เปลี่ยน", () => {
+    expect(last([atSavings(row("2026-12-01", "income", 12))])).toMatchObject({
+      ready: 0,
+      saved: 12,
+    });
+  });
+  it("จ่ายจากบัญชีออมเกินที่บันทึกไว้ แสดงติดลบ ไม่ดึงจากคงเหลือ", () => {
+    expect(
+      last([
+        row("2026-12-01", "income", 3000),
+        atSavings(row("2026-12-01", "expense", 500)),
+      ]),
+    ).toMatchObject({ ready: 3000, saved: -500, pulled: 0 });
+  });
+  it("โอนให้ตัวเองและรายการรอระบุดูที่หมวดเหมือนเดิม", () => {
+    expect(
+      last([
+        atSavings(save("2026-12-01", 800)),
+        atSavings(withdraw("2026-12-01", 300)),
+        atSavings(row("2026-12-01", "pending", 50)),
+      ]),
+    ).toMatchObject(
+      last([save("2026-12-01", 800), withdraw("2026-12-01", 300)])!,
+    );
+  });
+  it("จ่ายและรับจากบัญชีไหนก็ตาม ยอดรวมสองก้อนยังเท่ากับเงินเข้าลบเงินออก", () => {
+    let seed = 7;
+    const random = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+    for (let round = 0; round < 300; round++) {
+      let total = 0;
+      const rows = Array.from({ length: 40 }, () => {
+        const day = `2026-12-${String(1 + Math.floor(random() * 28)).padStart(2, "0")}`;
+        const satang = 1 + Math.floor(random() * 100000);
+        const pick = Math.floor(random() * 4);
+        if (pick === 2) return save(day, satang);
+        if (pick === 3) return withdraw(day, satang);
+        total += pick === 0 ? satang : -satang;
+        const tx = row(day, pick === 0 ? "income" : "expense", satang);
+        return random() < 0.5 ? atSavings(tx) : tx;
+      });
       const end = last(rows)!;
       expect(end.ready + end.saved).toBe(total);
     }

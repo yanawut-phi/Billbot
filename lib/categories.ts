@@ -66,10 +66,18 @@ export const isOwnMoney = (tx: Kind) =>
 export const isSavings = (tx: Kind) =>
   tx.type === "transfer" && tx.category === SAVINGS;
 
-/** รายการนี้เพิ่ม (1) หรือลด (-1) เงินก้อนไหน */
-export function moneyEffect({ type, category }: Kind): Effect {
-  if (type === "income") return { ready: 1, saved: 0 };
-  if (type === "expense") return { ready: -1, saved: 0 };
+/** รายการนี้เพิ่ม (1) หรือลด (-1) เงินก้อนไหน atSavings คือรับหรือจ่ายตรงที่บัญชีออม */
+export function moneyEffect({
+  type,
+  category,
+  atSavings = false,
+}: Kind & { atSavings?: boolean }): Effect {
+  if (type === "income" || type === "expense") {
+    const change = type === "income" ? 1 : -1;
+    return atSavings
+      ? { ready: 0, saved: change }
+      : { ready: change, saved: 0 };
+  }
   if (type === "transfer") return OWN_MONEY.get(category) ?? NO_EFFECT;
   return NO_EFFECT;
 }

@@ -17,6 +17,7 @@ import {
   saveManual,
   updateTransaction,
 } from "../lib/transactions";
+import { loadOverview } from "../lib/overview";
 import { clearDb, testDb } from "./helpers";
 
 let db: Db;
@@ -101,6 +102,59 @@ const rowOf = async (mailId: string) =>
   (await db.select().from(bankMails).where(eq(bankMails.mailId, mailId)))[0]!;
 const planOf = async (mail: MailTx, category: "อาหาร" | null = "อาหาร") =>
   (await planMails(db, [{ mail, category }], ACCOUNTS))[0]!;
+
+describe("จ่ายและรับตรงที่บัญชีออม", () => {
+  const KKP = {
+    ownKind: "saving",
+    bank: "เกียรตินาคินภัทร",
+    ownAccount: "5678",
+  } as const;
+  const balance = async () => {
+    const { ready, saved } = await loadOverview(db, "2026-12-30", "2026-12-30");
+    return { ready, saved };
+  };
+  it("กดบันทึกแล้วหักจากเงินออม", async () => {
+    await addMail("m1", KKP);
+    expect(await press("m1")).toMatchObject({ how: "saved", atSavings: true });
+    expect(await balance()).toEqual({ ready: 0, saved: -60_00 });
+  });
+  it("จากบัญชีใช้จ่ายยังหักจากคงเหลือ", async () => {
+    await addMail("m1");
+    expect(await press("m1")).toMatchObject({ atSavings: false });
+    expect(await balance()).toEqual({ ready: -60_00, saved: 0 });
+  });
+  it("ส่งสลิปก่อน อีเมลมาแล้วย้ายไปหักจากเงินออม", async () => {
+    await addSlip({ senderBank: "เกียรตินาคินภัทร" });
+    expect(await balance()).toEqual({ ready: -60_00, saved: 0 });
+    const mail = await addMail("m1", KKP);
+    await linkRecorded(db, [await planOf(mail)]);
+    expect(await balance()).toEqual({ ready: 0, saved: -60_00 });
+  });
+  it("เพิ่มบัญชีใน OWN_ACCOUNTS หลังอีเมลมาถึง แล้วกดบันทึก ใช้ค่าล่าสุด", async () => {
+    await addMail("m1", { ...KKP, ownKind: null });
+    expect(await press("m1")).toMatchObject({ atSavings: true });
+    expect(await balance()).toEqual({ ready: 0, saved: -60_00 });
+  });
+  it("เอาบัญชีออกจาก OWN_ACCOUNTS แล้วกดบันทึก ยังจำที่เคยรู้", async () => {
+    await addMail("m1", KKP);
+    expect(await recordMail(db, "m1", null, [])).toMatchObject({
+      atSavings: true,
+    });
+    expect(await balance()).toEqual({ ready: 0, saved: -60_00 });
+  });
+  it("เงินเข้าบัญชีออมที่กลายเป็นการโอนทีหลัง ยอดรวมถูกทั้งก่อนและหลัง", async () => {
+    await addIn();
+    await press("in", null);
+    expect(await balance()).toEqual({ ready: 0, saved: 50_00 });
+    await addOut();
+    expect(await press("out", null)).toMatchObject({
+      how: "merged",
+      atSavings: false,
+    });
+    // โอนจากบัญชีใช้จ่ายที่ไม่มียอดยกมา จึงดึงเงินออมกลับมาชดเชยทั้งหมด
+    expect(await balance()).toEqual({ ready: 0, saved: 0 });
+  });
+});
 
 describe("กดบันทึก", () => {
   it("ได้รายการครบทุกช่อง และจำว่าอีเมลฉบับนี้บันทึกแล้ว", async () => {

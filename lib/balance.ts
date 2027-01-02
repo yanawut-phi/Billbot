@@ -14,11 +14,17 @@ export type DayBalance = Balance & {
  * และดูเมื่อจบวัน เพราะการถอนกับการจ่ายในวันเดียวกันอาจบันทึกสลับกัน
  */
 export function replay(
-  rows: { day: string; type: TxType; category: string; total: number }[],
+  rows: {
+    day: string;
+    type: TxType;
+    category: string;
+    atSavings?: boolean;
+    total: number;
+  }[],
 ): DayBalance[] {
   const changes = new Map<string, Balance>();
-  for (const { day, type, category, total } of rows) {
-    const effect = moneyEffect({ type, category });
+  for (const { day, total, ...kind } of rows) {
+    const effect = moneyEffect(kind);
     const change = changes.get(day) ?? { ready: 0, saved: 0 };
     change.ready += effect.ready * total;
     change.saved += effect.saved * total;

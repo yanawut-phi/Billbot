@@ -1,8 +1,9 @@
+import { eq, sql } from "drizzle-orm";
 import { beforeAll, beforeEach, describe, expect, it } from "vitest";
 import type { TxType } from "../lib/categories";
 import { axisTicks } from "../lib/chart";
 import type { Db } from "../lib/db/client";
-import { transactions } from "../lib/db/schema";
+import { bankMails, transactions } from "../lib/db/schema";
 import { loadOverview, percentChange } from "../lib/overview";
 import { clearDb, testDb } from "./helpers";
 
@@ -262,6 +263,142 @@ describe("สรุปตามช่วงเวลา", () => {
         saved: 0,
         pulled: 0,
       });
+  });
+});
+
+describe("เงินเข้าออกบัญชีออมโดยตรง", () => {
+  const opening = async () => {
+    await add("2026-12-01T09:00", 3000, "transfer", "ยอดยกมา");
+    await add("2026-12-01T09:00", 10000, "transfer", "เงินออมยกมา");
+  };
+  const added = async (...args: Parameters<typeof add>) =>
+    (await add(...args).returning())[0]!;
+  /** อีเมลแจ้งเงินออกจากบัญชีออมที่คู่กับรายการนี้ */
+  const mailOf = (
+    transactionId: string,
+    over: Partial<typeof bankMails.$inferInsert> = {},
+  ) =>
+    db.insert(bankMails).values({
+      mailId: `m${n++}`,
+      outcome: "saved",
+      transactionId,
+      direction: "out",
+      amountSatang: 500_00,
+      occurredAt: new Date("2026-12-02T12:00:00+07:00"),
+      ownKind: "saving",
+      ...over,
+    });
+  const december = () => loadOverview(db, "2026-12", today);
+
+  it("จ่ายจากบัญชีออม ยังเป็นรายจ่าย แต่หักจากเงินออม", async () => {
+    await opening();
+    await mailOf((await added("2026-12-02T12:00", 500)).id);
+    for (const key of ["2026-12-02", "2026-12", "2026"])
+      expect(await loadOverview(db, key, today)).toMatchObject({
+        income: 0,
+        expense: 500_00,
+        savings: 0,
+        savingsOut: 500_00,
+        savingsIn: 0,
+        ready: 3000_00,
+        saved: 9500_00,
+        pulled: 0,
+        byCategory: [{ category: "อาหาร", total: 500_00, count: 1 }],
+      });
+    const { points } = await december();
+    expect(points[0]).toMatchObject({ ready: 3000_00, saved: 10000_00 });
+    expect(points[30]).toMatchObject({ ready: 3000_00, saved: 9500_00 });
+  });
+  it("รับเข้าบัญชีออม ยังเป็นรายรับ แต่เพิ่มในเงินออม", async () => {
+    await opening();
+    const { id } = await added("2026-12-02T12:00", 500, "income", "อื่นๆ");
+    await mailOf(id, { direction: "in" });
+    expect(await december()).toMatchObject({
+      income: 500_00,
+      savings: 0,
+      savingsOut: 0,
+      savingsIn: 500_00,
+      ready: 3000_00,
+      saved: 10500_00,
+    });
+  });
+  it("วันและหมวดเดียวกันจากสองบัญชี แยกหักคนละก้อน แต่รวมเป็นหมวดเดียว", async () => {
+    await opening();
+    await mailOf((await added("2026-12-02T12:00", 500)).id);
+    await add("2026-12-02T13:00", 70);
+    expect(await december()).toMatchObject({
+      ready: 2930_00,
+      saved: 9500_00,
+      savingsOut: 500_00,
+      count: 4,
+      byCategory: [{ category: "อาหาร", total: 570_00, count: 2 }],
+    });
+  });
+  it("รายการที่มีอีเมลหลายฉบับนับครั้งเดียว", async () => {
+    await opening();
+    const { id } = await added("2026-12-02T12:00", 500);
+    await mailOf(id);
+    await mailOf(id, { outcome: "matched" });
+    await mailOf(id, { direction: "in", outcome: "matched" });
+    expect(await december()).toMatchObject({
+      expense: 500_00,
+      ready: 3000_00,
+      saved: 9500_00,
+    });
+  });
+  it.each<[string, Partial<typeof bankMails.$inferInsert>]>([
+    ["บัญชีใช้จ่าย", { ownKind: "spending" }],
+    ["บัญชีที่ไม่รู้จัก", { ownKind: null }],
+    ["ฉบับที่ยังไม่ได้บันทึก", { outcome: "watched" }],
+    ["เงินเข้า ไม่ใช่เงินออกของรายจ่ายนี้", { direction: "in" }],
+    ["รายการอื่น", { transactionId: "00000000-0000-4000-8000-000000000000" }],
+  ])("อีเมลของ%s ไม่เปลี่ยนก้อนที่หัก", async (_, over) => {
+    await opening();
+    await mailOf((await added("2026-12-02T12:00", 500)).id, over);
+    expect(await december()).toMatchObject({
+      savingsOut: 0,
+      ready: 2500_00,
+      saved: 10000_00,
+    });
+  });
+  it("แก้ประเภททีหลัง ยอดตามไปเอง", async () => {
+    await opening();
+    const { id } = await added("2026-12-02T12:00", 500);
+    await mailOf(id);
+    const edit = async (type: TxType, category: string) => {
+      await db
+        .update(transactions)
+        .set({ type, category })
+        .where(eq(transactions.id, id));
+      const { ready, saved } = await december();
+      return [ready / 100, saved / 100];
+    };
+    expect(await edit("transfer", "ถอนเงินออม")).toEqual([3500, 9500]);
+    expect(await edit("pending", "อื่นๆ")).toEqual([3000, 10000]);
+    expect(await edit("income", "อื่นๆ")).toEqual([3500, 10000]);
+    expect(await edit("expense", "อื่นๆ")).toEqual([3000, 9500]);
+  });
+  it("ยังไม่ได้เพิ่มตารางอีเมล คิดยอดแบบเดิมได้", async () => {
+    const old = await testDb();
+    await old.execute(sql`drop table bank_mails`);
+    for (const [type, amountSatang] of [
+      ["income", 900],
+      ["expense", 200],
+    ] as const)
+      await old.insert(transactions).values({
+        type,
+        amountSatang,
+        category: "อื่นๆ",
+        occurredAt: new Date("2026-12-02T12:00:00+07:00"),
+        dedupeKey: type,
+      });
+    expect(await loadOverview(old, "2026-12", today)).toMatchObject({
+      income: 900,
+      expense: 200,
+      ready: 700,
+      saved: 0,
+      savingsOut: 0,
+    });
   });
 });
 

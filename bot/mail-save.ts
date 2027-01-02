@@ -9,7 +9,7 @@ import type { Category } from "../lib/categories";
 import type { Db } from "../lib/db/client";
 import type { OwnAccount } from "../lib/mail/accounts";
 import { recordMail, type Recorded } from "../lib/mail/record";
-import { rememberedNote } from "./mail-message";
+import { rememberedNote, savingsNote } from "./mail-message";
 import type { SerialQueue } from "./queue";
 import { txMessage } from "./ui";
 
@@ -56,10 +56,14 @@ export async function saveFromMail(
     });
     return;
   }
-  const { how, tx, remembered } = result;
+  const { how, tx, remembered, atSavings } = result;
   const body = txMessage(
     tx,
-    [HEADING[how], how === "saved" && remembered && rememberedNote(tx.category)]
+    [
+      HEADING[how],
+      atSavings && savingsNote(tx.type),
+      how === "saved" && remembered && rememberedNote(tx.category),
+    ]
       .filter(Boolean)
       .join("\n"),
   );

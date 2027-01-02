@@ -11,7 +11,8 @@ import {
 import { parseBaht } from "../money";
 import { cleanText } from "../text";
 import { getState, setState } from "../state";
-import { findFromMail } from "../mail/match";
+import { findFromMail, findWatched } from "../mail/match";
+import { link } from "../mail/record";
 import {
   getTransaction,
   isFromMail,
@@ -236,20 +237,18 @@ export async function ingestSlip(
   // เวลาที่อ่านไม่ออกถูกแทนด้วย 00:00 หรือเวลาที่ส่ง จึงใช้ยืนยันว่าเป็นใบเดียวกันไม่ได้
   const timePrinted =
     printedDate !== null && slip.hour !== null && slip.minute !== null;
+  const comparable = {
+    type,
+    amountSatang,
+    occurredAt,
+    senderBank,
+    receiverBank,
+    dedupeKey: printedKey,
+  };
   const fromMail = input.apart
     ? undefined
-    : await findFromMail(
-        db,
-        {
-          type,
-          amountSatang,
-          occurredAt,
-          senderBank,
-          receiverBank,
-          dedupeKey: printedKey,
-        },
-        timePrinted,
-      );
+    : await findFromMail(db, comparable, timePrinted);
+  const watched = timePrinted ? await findWatched(db, comparable) : [];
 
   const save = async (t: Db): Promise<IngestResult> => {
     // จองรูปก่อน ถ้ามีอีกงานอ่านรูปเดียวกันอยู่ จะมีแค่งานเดียวที่ได้บันทึก
@@ -329,13 +328,15 @@ export async function ingestSlip(
       })
       .onConflictDoNothing({ target: transactions.dedupeKey })
       .returning();
-    if (tx)
+    if (tx) {
+      for (const mail of watched) await link(t, mail.mailId, "matched", tx);
       return {
         kind: "saved",
         tx,
         dateGuessed: printedDate === null,
         remembered: remembered !== null,
       };
+    }
     const [existing] = await t
       .select()
       .from(transactions)

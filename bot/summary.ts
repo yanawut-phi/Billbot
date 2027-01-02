@@ -97,6 +97,8 @@ async function summaryMessage(
         value: lines(
           formatBaht(o.saved),
           o.pulled > 0 && `ดึงมาใช้ ${formatBaht(o.pulled)}`,
+          o.savingsOut > 0 && `จ่ายตรง ${formatBaht(o.savingsOut)}`,
+          o.savingsIn > 0 && `รับตรง ${formatBaht(o.savingsIn)}`,
         ),
         inline: true,
       },

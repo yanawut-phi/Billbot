@@ -15,6 +15,7 @@ import {
   accountLabel,
   classifyMail,
   findOwnAccounts,
+  ownAccountKind,
   type OwnAccount,
 } from "./accounts";
 import { knownBank } from "./banks";
@@ -234,7 +235,14 @@ export async function planMails(
   return plans;
 }
 
-const link = (
+/** เงินเข้าหรือออกตรงที่บัญชีออม กฎเดียวกับที่ใช้คิดยอดใน lib/overview.ts */
+export const isAtSavings = (mail: MailTx, type: TxType): boolean =>
+  mail.ownKind === "saving" &&
+  (type === "income" || type === "expense") &&
+  sidesAgree(mail, { type });
+
+/** ผูกอีเมลกับรายการที่บันทึกแล้ว */
+export const link = (
   db: Pick<Db, "update">,
   mailId: string,
   outcome: BankMailRow["outcome"],
@@ -258,6 +266,7 @@ export async function linkRecorded(db: Db, plans: MailPlan[]): Promise<void> {
 }
 
 export type Recorded = Pick<MailPlan, "remembered"> & {
+  atSavings: boolean;
   /** merged คือเปลี่ยนรายการจากอีเมลของอีกบัญชีเป็นการโอนให้ตัวเอง */
   how: "saved" | "recorded" | "merged";
   tx: Transaction;
@@ -271,17 +280,32 @@ export const recordMail = (
   accounts: OwnAccount[],
 ): Promise<Recorded | null> =>
   db.transaction(async (t) => {
-    const [mail] = await t
+    const [row] = await t
       .select()
       .from(bankMails)
       .where(eq(bankMails.mailId, mailId))
       .for("update");
-    if (!mail || !hasAmount(mail)) return null;
+    if (!row || !hasAmount(row)) return null;
+    // เจ้าของอาจเพิ่มบัญชีใน OWN_ACCOUNTS หลังอีเมลมาถึง
+    const ownKind =
+      ownAccountKind(accounts, row.bank, row.ownAccount) ?? row.ownKind;
+    if (ownKind !== row.ownKind)
+      await t
+        .update(bankMails)
+        .set({ ownKind })
+        .where(eq(bankMails.mailId, mailId));
+    const mail = { ...row, ownKind };
     const plan = await planMail(t, { mail, category }, accounts);
     const { kind, leg, merge, recorded, remembered } = plan;
+    const done = (how: Recorded["how"], tx: Transaction): Recorded => ({
+      how,
+      tx,
+      remembered,
+      atSavings: isAtSavings(mail, tx.type),
+    });
     if (recorded) {
       await linkRecorded(t, [plan]);
-      return { how: "recorded", tx: recorded, remembered };
+      return done("recorded", recorded);
     }
     const parties = partiesOf(mail, leg);
     if (merge) {
@@ -297,7 +321,7 @@ export const recordMail = (
         .where(eq(transactions.id, merge.id))
         .returning();
       await link(t, mailId, "matched", tx!);
-      return { how: "merged", tx: tx!, remembered };
+      return done("merged", tx!);
     }
     const [tx] = await t
       .insert(transactions)
@@ -311,5 +335,5 @@ export const recordMail = (
       .returning();
     await link(t, mailId, "saved", tx!);
     if (leg) await link(t, leg.mailId, "matched", tx!);
-    return { how: "saved", tx: tx!, remembered };
+    return done("saved", tx!);
   });

@@ -147,6 +147,37 @@ export async function findFromMail(
   return options.sort((a, b) => gap(slip, a) - gap(slip, b))[0]?.tx;
 }
 
+/** อีเมลของสลิปใบนี้ที่แจ้งไว้แล้วแต่ยังไม่ได้กดบันทึก ขาออกและขาเข้าได้อย่างละฉบับ */
+export async function findWatched(
+  db: Db,
+  slip: Comparable & Timed,
+): Promise<MailTx[]> {
+  const at = slip.occurredAt.getTime();
+  const rows: BankMailRow[] = await db
+    .select()
+    .from(bankMails)
+    .where(
+      and(
+        eq(bankMails.outcome, "watched"),
+        eq(bankMails.amountSatang, slip.amountSatang),
+        eq(bankMails.timeGuessed, false),
+        between(
+          bankMails.occurredAt,
+          new Date(at - TOLERANCE_MS),
+          new Date(at + TOLERANCE_MS),
+        ),
+      ),
+    )
+    .catch(noTable);
+  const options = rows
+    .filter(hasAmount)
+    .filter((mail) => sameExceptTime(mail, slip))
+    .sort((a, b) => gap(slip, a) - gap(slip, b));
+  return (["out", "in"] as const).flatMap(
+    (direction) => options.find((mail) => mail.direction === direction) ?? [],
+  );
+}
+
 /**
  * จับคู่ให้ได้มากที่สุด สลิปหนึ่งใบคู่กับอีเมลขาออกและขาเข้าได้อย่างละฉบับ
  * ฉบับที่อยู่ก่อนใน mails ไม่เสียคู่ให้ฉบับหลัง แต่อาจสลับไปใบอื่นเพื่อให้ฉบับหลังมีคู่ด้วย

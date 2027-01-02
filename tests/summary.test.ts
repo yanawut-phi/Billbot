@@ -2,6 +2,7 @@ import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { sendSummaries } from "../bot/summary";
 import type { Db } from "../lib/db/client";
 import type { Category, TxType } from "../lib/categories";
+import { bankMails } from "../lib/db/schema";
 import { saveManual } from "../lib/transactions";
 import { clearDb, testDb } from "./helpers";
 
@@ -118,6 +119,31 @@ describe("เนื้อหาสรุป", () => {
     const [day] = box.embeds();
     expect(field(day, "เงินออมสะสม")).toBe("380.00\nดึงมาใช้ 120.00");
     expect(day.description).toContain("1 รายการรอระบุประเภท");
+  });
+  it("บอกยอดที่จ่ายและรับตรงที่บัญชีออม ซึ่งไม่อยู่ในคงเหลือ", async () => {
+    await add("2026-12-29", "transfer", 500, "เงินออมยกมา");
+    for (const [type, direction, baht] of [
+      ["expense", "out", 120],
+      ["income", "in", 3],
+    ] as const) {
+      const { id } = await add("2026-12-30", type, baht, "อื่นๆ");
+      await db.insert(bankMails).values({
+        mailId: type,
+        outcome: "saved",
+        transactionId: id,
+        direction,
+        amountSatang: baht * 100,
+        occurredAt: new Date("2026-12-30T12:00:00+07:00"),
+        ownKind: "saving",
+      });
+    }
+    const box = outbox();
+    await sendSummaries(db, box.send, on("2026-12-31"));
+    const [day] = box.embeds();
+    expect(field(day, "คงเหลือสะสม")).toBe("0.00");
+    expect(field(day, "เงินออมสะสม")).toBe(
+      "383.00\nจ่ายตรง 120.00\nรับตรง 3.00",
+    );
   });
   it("หมวดที่จ่ายน้อยมากไม่แสดงเป็น 0%", async () => {
     await add("2026-12-30", "expense", 9999, "ที่พัก");

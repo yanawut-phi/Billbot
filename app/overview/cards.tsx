@@ -85,6 +85,16 @@ export function Cards({
           {o.savings > 0 && (
             <dd className="aside">{`ออมเพิ่ม ${formatBaht(o.savings)} บาท`}</dd>
           )}
+          {o.savingsOut > 0 && (
+            <dd className="aside">
+              {`จ่ายตรงจากเงินออม ${formatBaht(o.savingsOut)} บาท`}
+            </dd>
+          )}
+          {o.savingsIn > 0 && (
+            <dd className="aside">
+              {`รับตรงเข้าเงินออม ${formatBaht(o.savingsIn)} บาท`}
+            </dd>
+          )}
           {trend(
             elapsed.map((p) => p.saved),
             "var(--savings)",

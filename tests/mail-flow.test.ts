@@ -267,6 +267,39 @@ describe("บอกผลอ่าน ยังไม่บันทึกจน
     expect(embed(sent(message)).title).toBe("รายรับ +700.00 บาท");
     expect(textOf(sent(message))).toContain("จาก อีเมลไม่ได้บอก");
   });
+  it.each([
+    ["จ่าย", "kkpOut", "จ่ายจากบัญชีออม จึงหักจากเงินออม ไม่ใช่คงเหลือ"],
+    ["รับ", "kkpIn", "รับเข้าบัญชีออม จึงเพิ่มในเงินออม ไม่ใช่คงเหลือ"],
+  ] as const)(
+    "%sที่บัญชีออม บอกทั้งก่อนและหลังกดว่าคิดที่ก้อนไหน",
+    async (_, name, note) => {
+      const s = setup({
+        content: fileOf(mails[name].mail),
+        read: async () => mails[name].answer,
+      });
+      const message = fromScript();
+      await s.processMessage(message);
+      const body = sent(message);
+      expect(body.content).toContain(note);
+      const button = pressOn(body, buttonIds(body)[0]!);
+      await s.onInteraction(button);
+      expect(button.editReply.mock.calls.at(-1)[0].content).toBe(
+        `บันทึกจากอีเมลแล้ว\n${note}`,
+      );
+    },
+  );
+  it("บัญชีใช้จ่ายและการโอนให้ตัวเอง ไม่ต้องบอกว่าคิดที่ก้อนไหน", async () => {
+    for (const { mail, answer } of [mails.scbOut, mails.kkpOutToSelf]) {
+      await clearDb(db);
+      const { processMessage } = setup({
+        content: fileOf(mail),
+        read: async () => answer,
+      });
+      const message = fromScript();
+      await processMessage(message);
+      expect(sent(message).content).not.toContain("คงเหลือ");
+    }
+  });
   it("ไม่รู้จักบัญชี บอกค่าที่ต้องเพิ่มใน OWN_ACCOUNTS", async () => {
     const { processMessage } = setup({ accounts: "" });
     const message = fromScript();

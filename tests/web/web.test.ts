@@ -2,7 +2,7 @@ import { globSync } from "node:fs";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { createSession, SESSION_COOKIE, SESSION_SECONDS } from "../../lib/auth";
 import { dayKey } from "../../lib/dates";
-import { budgets, transactions } from "../../lib/db/schema";
+import { bankMails, budgets, transactions } from "../../lib/db/schema";
 import { formatPeriod } from "../../lib/periods";
 import { PASSWORD, SECRET, startWeb } from "./server";
 
@@ -81,6 +81,27 @@ beforeAll(async () => {
       dedupeKey: "past:travel",
     },
   ]);
+  // จ่ายและรับตรงที่บัญชีออม รู้จากอีเมลธนาคารที่คู่กัน
+  for (const [id, type, direction, baht] of [
+    ["00000000-0000-4000-8000-000000000001", "expense", "out", 500],
+    ["00000000-0000-4000-8000-000000000002", "income", "in", 12],
+  ] as const) {
+    const tx = {
+      ...past(1, type, baht, "อื่นๆ"),
+      occurredAt: new Date("2022-10-01T05:00:00Z"),
+      dedupeKey: `mail:${id}`,
+    };
+    await web.db.insert(transactions).values({ id, ...tx });
+    await web.db.insert(bankMails).values({
+      mailId: id,
+      outcome: "saved",
+      transactionId: id,
+      direction,
+      amountSatang: tx.amountSatang,
+      occurredAt: tx.occurredAt,
+      ownKind: "saving",
+    });
+  }
   await web.db.insert(budgets).values([
     { category: "อาหาร", limitSatang: 2000_00 },
     { category: "ช้อปปิ้ง", limitSatang: 10000_00 },
@@ -198,11 +219,24 @@ describe("ภาพรวม", () => {
     expect(html).toContain("195.00");
     expect(html).toContain(MARKER);
   });
+  const card = (html: string, label: string) =>
+    new RegExp(`<dt>(?:<a[^>]*>)?${label}(?:</a>)?</dt><dd>([^<]*)</dd>`).exec(
+      html,
+    )?.[1];
+  it("จ่ายและรับตรงที่บัญชีออม เปลี่ยนเฉพาะเงินออม และบอกว่าเท่าไร", async () => {
+    const before = (await page("/?period=2022-09")).html;
+    const after = (await page("/?period=2022-10")).html;
+    expect(card(before, "เงินออม")).toBe("2,566.00");
+    expect(card(after, "เงินออม")).toBe("2,078.00");
+    expect(card(after, "คงเหลือ")).toBe(card(before, "คงเหลือ"));
+    expect(card(after, "รายจ่าย")).toBe("500.00");
+    expect(card(after, "รายรับ")).toBe("12.00");
+    expect(after).toContain("จ่ายตรงจากเงินออม 500.00 บาท");
+    expect(after).toContain("รับตรงเข้าเงินออม 12.00 บาท");
+    expect(after).not.toContain("ดึงจากเงินออม");
+    expect(before).not.toContain("ตรงจากเงินออม");
+  });
   it("จ่ายเกินแล้วบอกว่าดึงจากเงินออมเท่าไร ยอดสองก้อนไม่นับซ้ำ", async () => {
-    const card = (html: string, label: string) =>
-      new RegExp(
-        `<dt>(?:<a[^>]*>)?${label}(?:</a>)?</dt><dd>([^<]*)</dd>`,
-      ).exec(html)?.[1];
     // 20 มี.ค. ขาด 3,000 จึงดึงมา แล้ววันที่ 25-26 ถอนเองมาใช้อีก 1,234
     const month = (await page("/?period=2021-03")).html;
     expect(card(month, "คงเหลือ")).toBe("0.00");

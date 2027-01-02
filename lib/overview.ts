@@ -1,9 +1,10 @@
-import { lt, min, sql } from "drizzle-orm";
+import { and, eq, exists, inArray, lt, min, sql, type SQL } from "drizzle-orm";
 import { balanceAt, replay, type Balance } from "./balance";
 import { isSavings, type TxType } from "./categories";
 import { dayKey } from "./dates";
 import type { Db } from "./db/client";
-import { transactions } from "./db/schema";
+import { bankMails, transactions } from "./db/schema";
+import { isTableMissing } from "./errors";
 import {
   bucketsOf,
   firstDay,
@@ -24,6 +25,9 @@ export type Overview = Flow &
   Balance & {
     /** เงินออมที่ถูกดึงมาชดเชยคงเหลือที่ติดลบในช่วงนี้ */
     pulled: number;
+    /** รายรับและรายจ่ายในช่วงนี้ที่เข้าออกบัญชีออมโดยตรง จึงไม่เปลี่ยนคงเหลือ */
+    savingsIn: number;
+    savingsOut: number;
     /** ทุกประเภท รวมรายการรอระบุและโอนให้ตัวเองที่ไม่อยู่ในยอด */
     count: number;
     pendingCount: number;
@@ -42,24 +46,51 @@ type DayTotal = {
   day: string;
   type: TxType;
   category: string;
+  atSavings: boolean;
   total: number;
   count: number;
 };
 
+/**
+ * รับหรือจ่ายตรงที่บัญชีออม รู้ได้จากอีเมลธนาคารที่คู่กับรายการนี้เท่านั้น
+ * ใช้ exists แทน join เพราะรายการหนึ่งมีอีเมลได้หลายฉบับ join แล้วจะนับซ้ำ
+ */
+const atSavings = (db: Db) =>
+  exists(
+    db
+      .select({ one: sql`1` })
+      .from(bankMails)
+      .where(
+        and(
+          eq(bankMails.transactionId, transactions.id),
+          eq(bankMails.ownKind, "saving"),
+          inArray(bankMails.outcome, ["saved", "matched"]),
+          sql`${bankMails.direction} = case ${transactions.type} when 'income' then 'in' when 'expense' then 'out' end`,
+        ),
+      ),
+  ) as SQL<boolean>;
+
 /** เริ่มจากรายการแรกเสมอเพราะคงเหลือนับต่อเนื่อง รวมยอดเป็นรายวันในฐานข้อมูล แล้วรวมเป็นวัน เดือน หรือปีจากชุดเดียวกัน ตัวเลขทุกจุดบนหน้าจึงตรงกัน */
 async function dayTotals(db: Db, to: Date): Promise<DayTotal[]> {
   const day = sql<string>`to_char(${transactions.occurredAt} at time zone 'Asia/Bangkok', 'YYYY-MM-DD')`;
-  const rows = await db
-    .select({
-      day,
-      type: transactions.type,
-      category: transactions.category,
-      total: sql<string>`sum(${transactions.amountSatang})`,
-      count: sql<string>`count(*)`,
-    })
-    .from(transactions)
-    .where(lt(transactions.occurredAt, to))
-    .groupBy(sql`1`, transactions.type, transactions.category);
+  const totals = (direct: SQL<boolean>) =>
+    db
+      .select({
+        day,
+        atSavings: direct,
+        type: transactions.type,
+        category: transactions.category,
+        total: sql<string>`sum(${transactions.amountSatang})`,
+        count: sql<string>`count(*)`,
+      })
+      .from(transactions)
+      .where(lt(transactions.occurredAt, to))
+      .groupBy(sql`1`, sql`2`, transactions.type, transactions.category);
+  const rows = await totals(atSavings(db)).catch((error: unknown) => {
+    // เว็บอาจขึ้นรุ่นใหม่ก่อนรัน db:migrate ต้องไม่ทำให้ทั้งหน้าพัง
+    if (isTableMissing(error)) return totals(sql<boolean>`false`);
+    throw error;
+  });
   return rows.map((r) => ({
     ...r,
     total: Number(r.total),
@@ -141,6 +172,8 @@ export async function loadOverview(
       .filter(({ day }) => day.startsWith(key))
       .reduce((n, { pulled }) => n + pulled, 0),
     count: countOf(current),
+    savingsIn: sumOf(current, (r) => r.type === "income" && r.atSavings),
+    savingsOut: sumOf(current, (r) => r.type === "expense" && r.atSavings),
     pendingCount: countOf(current.filter((r) => r.type === "pending")),
     byCategory: [...categories.values()].sort((a, b) => b.total - a.total),
     previous:
