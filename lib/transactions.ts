@@ -25,6 +25,12 @@ const MANUAL = "manual:";
 export const isManual = (tx: Pick<Transaction, "dedupeKey">) =>
   tx.dedupeKey.startsWith(MANUAL);
 
+const MAIL = "mail:";
+export const mailKey = (mailId: string) => `${MAIL}${mailId}`;
+/** บันทึกจากอีเมลธนาคาร จึงไม่มีเลขอ้างอิงให้เทียบกับสลิป */
+export const isFromMail = (tx: Pick<Transaction, "dedupeKey">) =>
+  tx.dedupeKey.startsWith(MAIL);
+
 /** commandId เดิมคืนรายการเดิม ไม่บันทึกซ้ำ */
 export async function saveManual(
   db: Db,

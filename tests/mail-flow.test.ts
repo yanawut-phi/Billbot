@@ -1,4 +1,4 @@
-import { DiscordAPIError } from "discord.js";
+import { ActionRow, DiscordAPIError, MessageFlags } from "discord.js";
 import {
   afterEach,
   beforeAll,
@@ -11,11 +11,16 @@ import {
 import { createHandlers } from "../bot/handlers";
 import { SerialQueue } from "../bot/queue";
 import type { Db } from "../lib/db/client";
-import { bankMails } from "../lib/db/schema";
+import { rememberCategory } from "../lib/category-memory";
+import { bankMails, transactions } from "../lib/db/schema";
 import { parseOwnAccounts } from "../lib/mail/accounts";
 import type { BankMail, MailData } from "../lib/mail/read";
 import { getState } from "../lib/state";
-import { listTransactions } from "../lib/transactions";
+import {
+  deleteTransaction,
+  listTransactions,
+  saveManual,
+} from "../lib/transactions";
 import { clearDb, slip, testDb } from "./helpers";
 import * as mails from "./mails";
 
@@ -71,6 +76,7 @@ function setup(
       }),
     },
   };
+  const queue = new SerialQueue();
   const logError = vi.fn();
   const onWaiting = vi.fn();
   const content = over.content ?? fileOf(mails.scbOut.mail);
@@ -83,7 +89,7 @@ function setup(
       ownAccounts: parseOwnAccounts(over.accounts ?? ACCOUNTS),
       mailWebhookId: over.hook === null ? undefined : (over.hook ?? HOOK),
     },
-    queue: new SerialQueue(),
+    queue,
     readSlip,
     readMail,
     onWaiting,
@@ -95,6 +101,7 @@ function setup(
   });
   return {
     ...handlers,
+    queue,
     readMail,
     readSlip,
     original,
@@ -145,6 +152,25 @@ const buttonIds = (body: any): string[] =>
     r.toJSON().components.map((c: any) => c.custom_id),
   );
 const rows = () => db.select().from(bankMails);
+const NOT_SAVED = "อ่านจากอีเมล ยังไม่ได้บันทึก กดปุ่มถ้าต้องการบันทึก";
+/** กดปุ่มในข้อความที่บอทตอบ */
+const pressOn = (body: any, customId: string): any => ({
+  user: { id: OWNER },
+  customId,
+  isRepliable: () => true,
+  isChatInputCommand: () => false,
+  isButton: () => true,
+  isModalSubmit: () => false,
+  message: {
+    embeds: body.embeds ?? [],
+    components: (body.components ?? []).map(
+      (r: any) => new (ActionRow as any)(r.toJSON()),
+    ),
+  },
+  deferUpdate: vi.fn(async () => {}),
+  editReply: vi.fn(async (_: any) => ({})),
+  followUp: vi.fn(async (_: any) => ({})),
+});
 /** แต่ละลิงก์ได้ไฟล์ของฉบับนั้น */
 const downloadById = async (url: string) =>
   new Response(fileOf(mails.scbOut.mail, url.split("/").at(-1)));
@@ -192,13 +218,13 @@ describe("รับเฉพาะอีเมลจากสคริปต์�
   });
 });
 
-describe("แจ้งอย่างเดียว ยังไม่บันทึก", () => {
-  it("บอกว่าอ่านได้อะไร และไม่มีปุ่มแก้ไขหรือลบ", async () => {
+describe("บอกผลอ่าน ยังไม่บันทึกจนกว่าจะกด", () => {
+  it("บอกว่าอ่านได้อะไร และมีปุ่มบันทึกปุ่มเดียว", async () => {
     const { processMessage } = setup();
     const message = fromScript();
     expect(await processMessage(message)).toBe(true);
     const body = sent(message);
-    expect(body.content).toContain("ทดสอบ ยังไม่ได้บันทึก");
+    expect(body.content).toBe(NOT_SAVED);
     expect(embed(body).title).toBe("รายจ่าย -60.00 บาท");
     const text = textOf(body);
     expect(text).toContain("จาก ไทยพาณิชย์ · บัญชีลงท้าย 1234 (ใช้จ่าย)");
@@ -207,7 +233,7 @@ describe("แจ้งอย่างเดียว ยังไม่บัน
     );
     expect(text).toContain("09:05");
     expect(text).toContain("หมวดหมู่ อาหาร");
-    expect(buttonIds(body)).toEqual([]);
+    expect(buttonIds(body)).toEqual([`mail:${ID}:อาหาร`]);
     expect(await listTransactions(db, {})).toEqual([]);
     expect(await rows()).toMatchObject([
       {
@@ -316,7 +342,11 @@ describe("หลายรายการในอีเมลฉบับเด�
     expect(titles(sent(message))).toEqual(BOTH);
     expect(sent(message).content.split("\n")).toEqual([
       "อีเมลนี้มี 2 รายการ",
-      "ทดสอบ ยังไม่ได้บันทึก อ่านจากอีเมลได้ตามนี้",
+      NOT_SAVED,
+    ]);
+    expect(buttonIds(sent(message))).toEqual([
+      `mail:${ID}:อื่นๆ`,
+      `mail:${ID}.2:โอนให้คนอื่น`,
     ]);
     expect(await rows()).toMatchObject([
       { mailId: ID, amountSatang: 5000 },
@@ -362,6 +392,299 @@ describe("หลายรายการในอีเมลฉบับเด�
     await s.processMessage(message, { attachmentId: `f-${ID}` });
     expect(titles(sent(message, 1))).toEqual(BOTH);
     expect(await rows()).toHaveLength(2);
+  });
+});
+
+describe("ปุ่มบันทึก", () => {
+  const all = () => listTransactions(db, {});
+  async function shown(s: ReturnType<typeof setup>, message = fromScript()) {
+    await s.processMessage(message);
+    return sent(message);
+  }
+
+  it("กดแล้วข้อความเดิมกลายเป็นรายการที่แก้ไขและลบได้", async () => {
+    const s = setup();
+    const body = await shown(s);
+    const button = pressOn(body, buttonIds(body)[0]!);
+    await s.onInteraction(button);
+    const [tx, ...rest] = await all();
+    expect(rest).toEqual([]);
+    expect(tx).toMatchObject({
+      type: "expense",
+      amountSatang: 60_00,
+      category: "อาหาร",
+      receiverName: "ร้านข้าวแกง ป้าแดง",
+    });
+    const [after] = button.editReply.mock.calls.at(-1);
+    expect(after.content).toBe("บันทึกจากอีเมลแล้ว");
+    expect(embed(after).title).toBe("รายจ่าย -60.00 บาท");
+    expect(buttonIds(after)).toEqual([`edit:${tx!.id}`, `delete:${tx!.id}`]);
+    expect(button.followUp).not.toHaveBeenCalled();
+  });
+  it("กดซ้ำ บอกว่าบันทึกไว้แล้ว ไม่บันทึกซ้ำ", async () => {
+    const s = setup();
+    const body = await shown(s);
+    await s.onInteraction(pressOn(body, buttonIds(body)[0]!));
+    const again = pressOn(body, buttonIds(body)[0]!);
+    await s.onInteraction(again);
+    expect(again.editReply.mock.calls.at(-1)[0].content).toContain(
+      "ไม่ได้บันทึกซ้ำ",
+    );
+    expect(await all()).toHaveLength(1);
+  });
+  it("กดระหว่างที่บอทกำลังอ่านสลิปของรายการเดียวกัน ได้รายการเดียว", async () => {
+    const SLIP_URL = "https://cdn.test/slip";
+    const s = setup({
+      download: async (url) =>
+        new Response(
+          url === SLIP_URL
+            ? Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
+            : fileOf(mails.scbOut.mail),
+        ),
+    });
+    const body = await shown(s);
+    let finish = () => {};
+    const scbSlip = slip({
+      amount: "60.00",
+      hour: 9,
+      minute: 5,
+      sender: { name: "นาย สมชาย ใจดี", bank: "ไทยพาณิชย์" },
+    });
+    s.readSlip.mockReturnValue(
+      new Promise((resolve) => (finish = () => resolve(scbSlip))),
+    );
+    const image = file("slip", {
+      name: "slip.png",
+      url: SLIP_URL,
+      contentType: "image/png",
+    });
+    // บอทอ่านข้อความในห้องผ่านคิวนี้ ดู bot/app.ts
+    const reading = s.queue.add(() =>
+      s.processMessage(
+        fromScript([image], {
+          id: "901",
+          webhookId: null,
+          author: { id: OWNER, bot: false },
+        }),
+      ),
+    );
+    await vi.waitFor(() => expect(s.readSlip).toHaveBeenCalled());
+    const button = pressOn(body, buttonIds(body)[0]!);
+    const pressing = s.onInteraction(button);
+    await vi.waitFor(() => expect(button.deferUpdate).toHaveBeenCalled());
+    finish();
+    await Promise.all([reading, pressing]);
+    expect(await all()).toHaveLength(1);
+    expect(button.editReply.mock.calls.at(-1)[0].content).toContain(
+      "ไม่ได้บันทึกซ้ำ",
+    );
+  });
+  it("คนอื่นกดไม่ได้", async () => {
+    const s = setup();
+    const body = await shown(s);
+    const button = pressOn(body, buttonIds(body)[0]!);
+    button.user.id = "999";
+    button.reply = vi.fn(async () => {});
+    await s.onInteraction(button);
+    expect(button.reply.mock.calls[0][0].content).toContain("เฉพาะเจ้าของ");
+    expect(await all()).toEqual([]);
+  });
+  it("ไม่มีอีเมลนี้ในฐานข้อมูล บอกเฉพาะคนกด และคงปุ่มไว้", async () => {
+    const s = setup();
+    const body = await shown(s);
+    await clearDb(db);
+    const button = pressOn(body, buttonIds(body)[0]!);
+    await s.onInteraction(button);
+    expect(button.followUp).toHaveBeenCalledWith({
+      content: expect.stringContaining("ไม่พบอีเมลฉบับนี้"),
+      flags: MessageFlags.Ephemeral,
+    });
+    expect(button.editReply).not.toHaveBeenCalled();
+    expect(await all()).toEqual([]);
+  });
+  it("หลายรายการ กดทีละรายการ รายการอื่นยังกดได้", async () => {
+    const answers = [...mails.SCB_TWO.answers];
+    const s = setup({
+      content: fileOf(mails.SCB_TWO.mail),
+      read: async () => answers.shift()!,
+    });
+    const body = await shown(s);
+    const labels = body.components[0]
+      .toJSON()
+      .components.map((c: any) => c.label);
+    expect(labels).toEqual(["บันทึก 1 (50.00)", "บันทึก 2 (1,200.00)"]);
+
+    const button = pressOn(body, buttonIds(body)[1]!);
+    await s.onInteraction(button);
+    const [tx, ...rest] = await all();
+    expect(rest).toEqual([]);
+    expect(tx).toMatchObject({
+      amountSatang: 1_200_00,
+      category: "โอนให้คนอื่น",
+    });
+    const [result] = button.followUp.mock.calls[0];
+    expect(buttonIds(result)).toEqual([`edit:${tx!.id}`, `delete:${tx!.id}`]);
+    const [after] = button.editReply.mock.calls.at(-1);
+    expect(after).not.toHaveProperty("embeds");
+    expect(
+      after.components[0].toJSON().components.map((c: any) => ({
+        id: c.custom_id,
+        label: c.label,
+        off: !!c.disabled,
+      })),
+    ).toEqual([
+      { id: `mail:${ID}:อื่นๆ`, label: "บันทึก 1 (50.00)", off: false },
+      { id: `mail:${ID}.2:โอนให้คนอื่น`, label: "บันทึกแล้ว", off: true },
+    ]);
+  });
+  it("มีสลิปของรายการนี้แล้ว บอกว่าตรงกับอะไร และไม่มีปุ่มบันทึก", async () => {
+    const s = setup();
+    await db.insert(transactions).values({
+      type: "expense",
+      amountSatang: 60_00,
+      occurredAt: new Date("2026-12-30T02:05:00Z"),
+      senderBank: "ไทยพาณิชย์",
+      receiverName: "ร้านข้าวแกง",
+      category: "อาหาร",
+      dedupeKey: "ref:1",
+    });
+    const body = await shown(s);
+    expect(body.content).toBe("อ่านจากอีเมล รายการนี้บันทึกไว้แล้ว");
+    expect(textOf(body)).toContain(
+      "ตรงกับที่บันทึกไว้ 30 ธ.ค. ร้านข้าวแกง 60.00 (อาหาร)",
+    );
+    expect(buttonIds(body)).toEqual([]);
+    expect(await rows()).toMatchObject([{ outcome: "matched" }]);
+  });
+  it("ฉบับที่ค้างอยู่ก็จำคู่กับสลิปได้ หลังอ่านสำเร็จ", async () => {
+    let ok = false;
+    const s = setup({ read: async () => (ok ? mails.scbOut.answer : quota()) });
+    const message = fromScript();
+    await s.processMessage(message);
+    await db.insert(transactions).values({
+      type: "expense",
+      amountSatang: 60_00,
+      occurredAt: new Date("2026-12-30T02:05:00Z"),
+      category: "อาหาร",
+      dedupeKey: "ref:1",
+    });
+    ok = true;
+    s.original.value = message;
+    await s.readWaitingMails();
+    expect(buttonIds(sent(message, 1))).toEqual([]);
+    expect(await rows()).toMatchObject([{ outcome: "matched" }]);
+  });
+  it("โอนเข้าบัญชีออมที่มีอีเมลสองฉบับ บันทึกครั้งเดียว", async () => {
+    const into = {
+      mail: {
+        ...mails.kkpIn.mail,
+        text: mails.kkpIn.mail.text
+          .replaceAll("700.00", "50.00")
+          .replaceAll("16:39", "09:05"),
+      },
+      answer: { ...mails.kkpIn.answer, amount: "50.00", hour: 9, minute: 5 },
+    };
+    const s = setup({
+      download: async (url) =>
+        new Response(
+          url.endsWith("in")
+            ? fileOf(into.mail, "in")
+            : fileOf(mails.scbAlert.mail, "out"),
+        ),
+    });
+    s.readMail.mockImplementation(async (mail?: any) =>
+      mail.from.includes("kkpfg") ? into.answer : mails.scbAlert.answer,
+    );
+    const income = await shown(s, mailNo("in"));
+    expect(embed(income).title).toBe("รายรับ +50.00 บาท");
+    await s.onInteraction(pressOn(income, buttonIds(income)[0]!));
+
+    const saving = await shown(s, mailNo("out"));
+    expect(saving.content).toContain(
+      "อีเมลของอีกบัญชีบันทึกเป็นรายรับไว้แล้ว ถ้ากดบันทึก รายการนั้นจะเปลี่ยนเป็นเงินออม ไม่เพิ่มรายการใหม่",
+    );
+    const button = pressOn(saving, buttonIds(saving)[0]!);
+    await s.onInteraction(button);
+    expect(button.editReply.mock.calls.at(-1)[0].content).toContain(
+      "รวมกับอีเมลของอีกบัญชี",
+    );
+    expect(await all()).toMatchObject([
+      { type: "transfer", category: "เงินออม", amountSatang: 50_00 },
+    ]);
+  });
+  it("เตือนเมื่อมีรายการที่พิมพ์เองยอดเท่ากันในวันเดียวกัน", async () => {
+    await saveManual(db, "c1", {
+      type: "expense",
+      category: "อาหาร",
+      amountSatang: 60_00,
+      occurredAt: new Date("2026-12-30T01:00:00Z"),
+      note: "ข้าว*เช้า*",
+    });
+    const body = await shown(setup());
+    expect(body.content.split("\n")).toEqual([
+      NOT_SAVED,
+      "วันเดียวกันมียอดเท่ากันบันทึกไว้แล้ว: 30 ธ.ค. ข้าว\\*เช้า\\* 60.00 (อาหาร) ถ้าเป็นรายการเดียวกัน ไม่ต้องกดบันทึก",
+    ]);
+    expect(buttonIds(body)).toHaveLength(1);
+  });
+  it("ใช้หมวดที่เจ้าของเคยแก้ให้ผู้รับนี้ และบอกไว้", async () => {
+    await rememberCategory(db, {
+      type: "expense",
+      receiverName: "ร้านข้าวแกง ป้าแดง",
+      category: "บันเทิง",
+    });
+    const s = setup();
+    const body = await shown(s);
+    expect(textOf(body)).toContain("หมวดหมู่ บันเทิง");
+    expect(body.content).toContain("ตามที่คุณเคยแก้");
+    const button = pressOn(body, buttonIds(body)[0]!);
+    await s.onInteraction(button);
+    expect(button.editReply.mock.calls.at(-1)[0].content).toContain(
+      "ตามที่คุณเคยแก้",
+    );
+    expect(await all()).toMatchObject([{ category: "บันเทิง" }]);
+  });
+  it("ห้ารายการที่มีคำเตือนครบทุกแบบ ยังไม่เกินที่ Discord รับ", async () => {
+    const name = "*".repeat(200);
+    const mail = {
+      mailId: ID,
+      messageId: "900",
+      outcome: "watched" as const,
+      direction: "out" as const,
+      amountSatang: 60_00,
+      bank: "ไทยพาณิชย์",
+      counterName: name,
+      timeGuessed: true,
+    };
+    await db.insert(bankMails).values(
+      Array.from({ length: 5 }, (_, i) => ({
+        ...mail,
+        mailId: i ? `${ID}.${i + 1}` : ID,
+        ownAccount: `${i}${i}${i}${i}`,
+        amountSatang: 60_00 + i,
+        occurredAt: new Date(`2026-12-30T0${i}:00:00Z`),
+      })),
+    );
+    for (let i = 0; i < 5; i++)
+      await saveManual(db, `c${i}`, {
+        type: "expense",
+        category: "อาหาร",
+        amountSatang: 60_00 + i,
+        occurredAt: new Date("2026-12-30T01:00:00Z"),
+        note: name,
+      });
+    const body = await shown(setup());
+    expect(body.embeds).toHaveLength(5);
+    expect(buttonIds(body)).toHaveLength(5);
+    expect(body.content.length).toBeLessThanOrEqual(2000);
+  });
+  it("ลบแล้วกดจากข้อความเก่าที่ยังมีปุ่ม บันทึกใหม่ได้", async () => {
+    const s = setup();
+    const body = await shown(s);
+    await s.onInteraction(pressOn(body, buttonIds(body)[0]!));
+    await deleteTransaction(db, (await all())[0]!.id);
+    await s.onInteraction(pressOn(body, buttonIds(body)[0]!));
+    expect(await all()).toHaveLength(1);
   });
 });
 
@@ -473,7 +796,9 @@ describe("ส่งซ้ำและล่มกลางทาง", () => {
     await processMessage(message);
     expect(readMail).toHaveBeenCalledTimes(1);
     expect(embed(sent(message, 1)).title).toBe("รายจ่าย -60.00 บาท");
-    expect(textOf(sent(message, 1))).not.toContain("หมวดหมู่");
+    // ฐานข้อมูลไม่เก็บหมวดที่ AI เลือก จึงแสดงหมวดที่จะได้จริงถ้ากดบันทึก
+    expect(textOf(sent(message, 1))).toContain("หมวดหมู่ อื่นๆ");
+    expect(buttonIds(sent(message, 1))).toEqual([`mail:${ID}`]);
   });
   it("โควตาหมด จำไว้ว่ารออ่าน บอกครั้งเดียว และไม่หยุดห้อง", async () => {
     const { processMessage, onWaiting } = setup({ read: quota });

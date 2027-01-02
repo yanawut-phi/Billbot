@@ -11,7 +11,13 @@ import {
 import { parseBaht } from "../money";
 import { cleanText } from "../text";
 import { getState, setState } from "../state";
-import { getTransaction, isManual, NOTE_MAX } from "../transactions";
+import { findFromMail } from "../mail/match";
+import {
+  getTransaction,
+  isFromMail,
+  isManual,
+  NOTE_MAX,
+} from "../transactions";
 import { SAVINGS } from "../categories";
 import { recallCategory } from "../category-memory";
 import { classify } from "./names";
@@ -26,6 +32,8 @@ export type IngestInput = {
   ownerNames: string[];
   /** เจ้าของสั่งอ่านใหม่ เพราะรอบก่อน AI มองว่าไม่ใช่สลิป */
   reread?: boolean;
+  /** เจ้าของบอกว่าเป็นคนละรายการกับที่บันทึกจากอีเมลไว้ */
+  apart?: boolean;
 };
 
 export type IngestResult =
@@ -37,12 +45,21 @@ export type IngestResult =
       remembered: boolean;
     }
   | { kind: "duplicate"; tx: Transaction }
+  /** อาจเป็นรายการเดียวกับที่บันทึกจากอีเมล ยังไม่ได้บันทึก รอเจ้าของบอกด้วย apart */
+  | { kind: "from_mail"; tx: Transaction }
   | { kind: "not_slip" }
   /** รูปนี้เคยอ่านแล้ว มี tx ถ้ารอบนั้นบันทึกเป็นรายการและยังไม่ถูกลบ */
   | { kind: "already_processed"; tx?: Transaction };
 
 /** อ่านรูปได้แต่ข้อมูลไม่พอให้บันทึก ข้อความนี้แสดงให้ผู้ใช้เห็นได้ */
 export class SlipUnreadableError extends Error {}
+
+/** โยนเพื่อยกเลิกการจองรูปและ QR เพราะยังไม่รู้ว่าต้องบันทึกหรือไม่ */
+class MaybeFromMail extends Error {
+  constructor(readonly tx: Transaction) {
+    super("อาจเป็นรายการเดียวกับที่บันทึกจากอีเมล");
+  }
+}
 
 function slipDate(s: SlipData, near: Date): Date | null {
   if (s.day === null || s.month === null || s.year === null) return null;
@@ -210,11 +227,31 @@ export async function ingestSlip(
   const reference = cleanText(slip.reference, 100);
   const senderName = cleanText(slip.sender.name, 200);
   const receiverName = cleanText(slip.receiver.name, 200);
+  const senderBank = cleanText(slip.sender.bank, 100);
+  const receiverBank = cleanText(slip.receiver.bank, 100);
   const type = classify(senderName, receiverName, input.ownerNames);
   const keyWith = (ref: string | null) =>
     dedupeKey(ref, amountSatang, occurredAt, senderName, receiverName);
+  const printedKey = keyWith(reference);
+  // เวลาที่อ่านไม่ออกถูกแทนด้วย 00:00 หรือเวลาที่ส่ง จึงใช้ยืนยันว่าเป็นใบเดียวกันไม่ได้
+  const timePrinted =
+    printedDate !== null && slip.hour !== null && slip.minute !== null;
+  const fromMail = input.apart
+    ? undefined
+    : await findFromMail(
+        db,
+        {
+          type,
+          amountSatang,
+          occurredAt,
+          senderBank,
+          receiverBank,
+          dedupeKey: printedKey,
+        },
+        timePrinted,
+      );
 
-  return db.transaction(async (t): Promise<IngestResult> => {
+  const save = async (t: Db): Promise<IngestResult> => {
     // จองรูปก่อน ถ้ามีอีกงานอ่านรูปเดียวกันอยู่ จะมีแค่งานเดียวที่ได้บันทึก
     const claimed = await t
       .insert(processedAttachments)
@@ -251,25 +288,24 @@ export async function ingestSlip(
     // QR ของใบนี้ยังไม่เคยเจอ รายการที่รู้ QR แล้วจึงเป็นคนละใบแน่นอน แม้อย่างอื่นจะตรงกันหมด
     const known = qrKey ? await idsWithQr(t, similar) : new Set<string>();
     const candidates = similar.filter((tx) => !known.has(tx.id));
-    // เวลาที่อ่านไม่ออกถูกแทนด้วย 00:00 หรือเวลาที่ส่ง จึงใช้ยืนยันว่าเป็นใบเดียวกันไม่ได้
-    const timePrinted =
-      printedDate !== null && slip.hour !== null && slip.minute !== null;
     const twin =
       candidates.find((tx) => sameReference(tx.reference, reference)) ??
       candidates.find(
         (tx) =>
           timePrinted &&
           !isManual(tx) &&
+          !isFromMail(tx) &&
           oneLacksReference(tx.reference, reference),
       );
     if (twin) return duplicate(twin);
 
-    const printedKey = keyWith(reference);
     const key = similar.some(
       (tx) => known.has(tx.id) && tx.dedupeKey === printedKey,
     )
       ? keyWith(qrReference)
       : printedKey;
+    if (fromMail && !similar.some((tx) => tx.dedupeKey === key))
+      throw new MaybeFromMail(fromMail);
     const remembered =
       type === "expense" || type === "pending"
         ? await recallCategory(t, receiverName)
@@ -282,9 +318,9 @@ export async function ingestSlip(
         amountSatang,
         occurredAt,
         senderName,
-        senderBank: cleanText(slip.sender.bank, 100),
+        senderBank,
         receiverName,
-        receiverBank: cleanText(slip.receiver.bank, 100),
+        receiverBank,
         reference,
         category: type === "transfer" ? SAVINGS : (remembered ?? slip.category),
         note: cleanText(input.note, NOTE_MAX) ?? cleanText(slip.memo, NOTE_MAX),
@@ -305,5 +341,12 @@ export async function ingestSlip(
       .from(transactions)
       .where(eq(transactions.dedupeKey, key));
     return duplicate(existing!);
-  });
+  };
+  try {
+    return await db.transaction(save);
+  } catch (error) {
+    if (error instanceof MaybeFromMail)
+      return { kind: "from_mail", tx: error.tx };
+    throw error;
+  }
 }

@@ -4,6 +4,8 @@ import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { createHandlers } from "../bot/handlers";
 import { SerialQueue } from "../bot/queue";
 import type { Db } from "../lib/db/client";
+import { bankMails } from "../lib/db/schema";
+import { recordMail } from "../lib/mail/record";
 import type { SlipData } from "../lib/slips/read";
 import { listRecurring } from "../lib/recurring";
 import { listTransactions } from "../lib/transactions";
@@ -229,6 +231,55 @@ describe("รูปแปลกๆ", () => {
     await processMessage(m);
     expect(sent(m, 1).content).toContain("ไม่ได้บันทึก");
     expect(read).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("สลิปของรายการที่บันทึกจากอีเมลไว้แล้ว", () => {
+  /** ยอด เวลา และธนาคารตรงกับสลิปตัวอย่าง */
+  async function saved() {
+    await db.insert(bankMails).values({
+      mailId: "m1",
+      outcome: "watched",
+      direction: "out",
+      amountSatang: 1250_50,
+      occurredAt: new Date("2026-12-30T07:05:00Z"),
+      bank: "กสิกรไทย",
+    });
+    return (await recordMail(db, "m1", "อาหาร", []))!.tx;
+  }
+  it("ถามก่อน กดบันทึกแยกแล้วได้อีกรายการ และข้อความที่ถามหายไป", async () => {
+    const tx = await saved();
+    const { processMessage, onInteraction, channel } = setup();
+    const m = message([image("a"), image("b")]);
+    channel.messages.fetch.mockResolvedValue(m);
+    await processMessage(message([image("a")], { reply: m.reply }));
+    expect(sent(m).content).toContain("จึงยังไม่ได้บันทึกสลิปนี้");
+    expect(sent(m).content).toContain('กด "บันทึกแยก"');
+    expect(sent(m).embeds[0].toJSON().title).toBe("รายจ่าย -1,250.50 บาท");
+    expect(buttonIds(sent(m))).toEqual([
+      `edit:${tx.id}`,
+      `delete:${tx.id}`,
+      "apart:900:a",
+    ]);
+    expect(await listTransactions(db, {})).toHaveLength(1);
+
+    const button = interaction("button", { customId: "apart:900:a" });
+    await onInteraction(button);
+    expect(await listTransactions(db, {})).toHaveLength(2);
+    expect(m.reply).toHaveBeenCalledTimes(2);
+    expect(sent(m, 1).content).not.toContain("บันทึกแยก");
+    expect(button.message.delete).toHaveBeenCalled();
+  });
+  it("/slip ไม่มีรูปให้กลับไปอ่าน จึงบอกให้ส่งรูปในห้องแทน", async () => {
+    await saved();
+    const { onInteraction } = setup();
+    const command = interaction("slip");
+    await onInteraction(command);
+    const [body] = command.editReply.mock.calls[0];
+    expect(body.content).toContain("โดยไม่ใช้ /slip");
+    expect(buttonIds(body).some((id) => id.startsWith("apart"))).toBe(false);
+    expect(body.files).toBeUndefined();
+    expect(await listTransactions(db, {})).toHaveLength(1);
   });
 });
 

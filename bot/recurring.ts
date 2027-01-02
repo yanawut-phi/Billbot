@@ -9,9 +9,9 @@ import {
   type ChatInputCommandInteraction,
 } from "discord.js";
 import { isSlipCategory, SLIP_CATEGORIES, TYPE_LABEL } from "../lib/categories";
-import { dayKey, thai } from "../lib/dates";
+import { dayKey } from "../lib/dates";
 import type { Db } from "../lib/db/client";
-import type { Recurring, Transaction } from "../lib/db/schema";
+import type { Recurring } from "../lib/db/schema";
 import { formatBaht, isZeroBaht, parseBaht } from "../lib/money";
 import { formatPeriod, periodRange } from "../lib/periods";
 import {
@@ -28,6 +28,7 @@ import {
 import { arabicDigits, cleanText } from "../lib/text";
 import { saveManual } from "../lib/transactions";
 import { customId } from "./custom-id";
+import { txLine } from "./tx-line";
 import { button, fitLines, plain, row, txMessage } from "./ui";
 
 const COLOR = 0x7c6cf0;
@@ -179,17 +180,6 @@ export async function recordRecurring(
   await interaction.editReply(txMessage(tx));
 }
 
-const similarLine = (tx: Transaction) => {
-  const name =
-    cleanText(
-      tx.note ?? (tx.type === "income" ? tx.senderName : tx.receiverName),
-      80,
-    ) ?? "ไม่มีชื่อ";
-  const day = thai({ day: "numeric", month: "short" }).format(tx.occurredAt);
-  const kind = tx.type === "pending" ? TYPE_LABEL.pending : tx.category;
-  return `• ${day} ${plain(name)} ${formatBaht(tx.amountSatang)} (${kind})`;
-};
-
 function reminder({ item, month, due, similar }: DueRound) {
   const amount = `${formatBaht(item.amountSatang)} บาท`;
   return {
@@ -205,7 +195,7 @@ function reminder({ item, month, due, similar }: DueRound) {
               ? [
                   "",
                   "ยอดใกล้กันที่บันทึกไว้แล้ว ถ้าเป็นรายการนี้ แก้หมวดหรือประเภทแทนการกดปุ่ม",
-                  ...similar.map(similarLine),
+                  ...similar.map((tx) => `• ${txLine(tx)}`),
                 ]
               : []),
           ].join("\n"),

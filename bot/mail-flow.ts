@@ -5,22 +5,26 @@ import {
   type GuildTextBasedChannel,
   type Message,
 } from "discord.js";
+import type { Category } from "../lib/categories";
 import type { Db } from "../lib/db/client";
 import type { BankMailRow } from "../lib/db/schema";
 import { explainAiError } from "../lib/gemini";
 import type { MailReading, MailTransaction } from "../lib/mail/check";
 import { parseMailFile } from "../lib/mail/file";
 import type { MailReader } from "../lib/mail/read";
-import { interpretMails } from "../lib/mail/split";
+import { hasAmount } from "../lib/mail/match";
+import { linkRecorded, planMails, type MailPlan } from "../lib/mail/record";
+import { interpretMails, type MailReadings } from "../lib/mail/split";
 import {
   getMails,
+  mailRows,
   needsReading,
   waitingMails,
   watchMail,
 } from "../lib/mail/store";
 import type { Config } from "./config";
 import { markAlive, startListening } from "./mail-alive";
-import { mailMessage } from "./mail-message";
+import { mailMessage, noItemMessage, type Waiting } from "./mail-message";
 import { createMailSource, isStatus, mailFileOf } from "./mail-source";
 import { downloadFile, DownloadError, replyTo, type Reply } from "./messages";
 import { retryRow } from "./ui";
@@ -44,11 +48,7 @@ const MAX_FILE_BYTES = 200_000;
 /** โควตาฟรีของ Gemini นับเป็นรายนาที */
 const AI_PAUSE_MS = 60_000;
 
-/** waiting คืออ่านไม่ได้เพราะเรื่องชั่วคราวหรือค่าตั้งผิด อ่านใหม่ได้เองเมื่อแก้แล้ว */
-type Attempt = [
-  MailReading | { kind: "waiting"; reason: string },
-  ...MailTransaction[],
-];
+type Attempt = [MailReading | Waiting, ...MailTransaction[]];
 type Outcome = "ignored" | "done" | "waiting";
 
 const unreadable = (reason: string): MailReading => ({
@@ -56,7 +56,7 @@ const unreadable = (reason: string): MailReading => ({
   reason,
 });
 
-/** จากไฟล์อีเมลในห้องสลิปจนได้ข้อความตอบกลับ แจ้งอย่างเดียว ไม่แตะรายการเงิน */
+/** จากไฟล์อีเมลในห้องสลิปจนได้ข้อความตอบกลับ ไม่แตะรายการเงิน เจ้าของต้องกดปุ่มบันทึกเอง */
 export function createMailFlow(deps: MailFlowDeps) {
   const { db, config, logError } = deps;
   const accounts = config.ownAccounts;
@@ -95,57 +95,23 @@ export function createMailFlow(deps: MailFlowDeps) {
     }
   }
 
-  function describe(
-    [reading, ...others]: Attempt,
-    retry: Reply["components"],
-  ): Reply {
-    switch (reading.kind) {
-      case "transaction":
-        return mailMessage([reading, ...others], accounts);
-      case "not_transaction":
-        return { content: "ทดสอบ: อีเมลฉบับนี้ไม่ใช่รายการเงิน" };
-      case "unreadable":
-        return {
-          content: `อ่านอีเมลฉบับนี้ไม่ออก: ${reading.reason}`,
-          components: retry,
-        };
-      case "waiting":
-        return {
-          content: `ยังไม่ได้อ่านอีเมลฉบับนี้ บอทจะลองใหม่เอง\n${reading.reason}`,
-          components: retry,
-        };
-    }
-  }
-
-  /** ตอบจากที่จำไว้ในฐานข้อมูล ซึ่งไม่มีเหตุผลที่อ่านไม่ออกและหมวด */
-  function recall(mails: BankMailRow[], retry: Reply["components"]): Reply {
-    const items = mails.flatMap((mail) => {
-      const { direction, amountSatang, occurredAt, bank } = mail;
-      if (!direction || !amountSatang || !occurredAt || !bank) return [];
-      return {
-        direction,
-        amountSatang,
-        occurredAt,
-        bank,
-        timeGuessed: mail.timeGuessed,
-        ownAccount: mail.ownAccount,
-        counterparty: {
-          account: mail.counterAccount,
-          name: mail.counterName,
-          bank: mail.counterBank,
-        },
-        category: null,
-      };
-    });
-    if (items.length > 0) return mailMessage(items, accounts);
-    return describe(
-      [
-        mails[0]?.outcome === "not_transaction"
-          ? { kind: "not_transaction" }
-          : unreadable("กดปุ่มเพื่อดูสาเหตุอีกครั้ง"),
-      ],
-      retry,
+  /** ตอบรายการพร้อมปุ่มบันทึก หรือ otherwise ถ้าไม่มีรายการ คืนรายการที่แสดงเพื่อให้จำคู่กับที่บันทึกไว้แล้ว */
+  async function answer(
+    message: Message,
+    rows: BankMailRow[],
+    categories: Category[],
+    otherwise: Reply,
+  ): Promise<MailPlan[]> {
+    const items = rows.flatMap((mail, i) =>
+      hasAmount(mail) ? { mail, category: categories[i] ?? null } : [],
     );
+    const plans = await planMails(db, items, accounts);
+    await replyTo(
+      message,
+      plans.length ? mailMessage(plans, accounts) : otherwise,
+      logError,
+    );
+    return plans;
   }
 
   async function handle(message: Message, manual: boolean): Promise<Outcome> {
@@ -161,8 +127,22 @@ export function createMailFlow(deps: MailFlowDeps) {
     const [known] = seen;
     if (known && !needsReading(known, manual)) {
       // ข้อความเดิมกลับมาอีกแปลว่ารอบก่อนจำแล้วแต่ตอบไม่ทัน ส่วนข้อความใหม่คือสคริปต์ส่งซ้ำ
+      // ฐานข้อมูลไม่มีเหตุผลที่อ่านไม่ออกและหมวดที่ AI เลือก
       if (manual || known.messageId === message.id)
-        await replyTo(message, recall(seen, retry), logError);
+        await linkRecorded(
+          db,
+          await answer(
+            message,
+            seen,
+            [],
+            noItemMessage(
+              known.outcome === "not_transaction"
+                ? { kind: "not_transaction" }
+                : unreadable("กดปุ่มเพื่อดูสาเหตุอีกครั้ง"),
+              retry,
+            ),
+          ),
+        );
       return "done";
     }
 
@@ -176,15 +156,22 @@ export function createMailFlow(deps: MailFlowDeps) {
       if (known?.outcome !== "waiting")
         await watchMail(db, ref, null, accounts);
       if (!known || manual)
-        await replyTo(message, describe(attempt, retry), logError);
+        await replyTo(message, noItemMessage(reading, retry), logError);
       return "waiting";
     }
-    const answer = () => replyTo(message, describe(attempt, retry), logError);
+    const readings: MailReadings = [reading, ...others];
+    const show = () =>
+      answer(
+        message,
+        mailRows(ref, readings, accounts),
+        readings.flatMap((r) => (r.kind === "transaction" ? r.category : [])),
+        noItemMessage(reading, retry),
+      );
     // ฉบับที่ค้างต้องตอบก่อนจำ ถ้าตอบไม่สำเร็จจะได้ยังนับว่าค้างและกลับมาตอบใหม่
     // ฉบับใหม่จำก่อนได้ เพราะตำแหน่งในห้องยังไม่เลื่อน รอบหน้าจึงตอบจากที่จำไว้
-    if (known?.outcome === "waiting") await answer();
-    await watchMail(db, ref, [reading, ...others], accounts);
-    if (known?.outcome !== "waiting") await answer();
+    const early = known?.outcome === "waiting" ? await show() : null;
+    await watchMail(db, ref, readings, accounts);
+    await linkRecorded(db, early ?? (await show()));
     return "done";
   }
 
@@ -237,7 +224,7 @@ export function createMailFlow(deps: MailFlowDeps) {
     }
     await waitingMails(db);
     await startListening(db);
-    console.log("เปิดอ่านอีเมลธนาคาร แจ้งอย่างเดียว ยังไม่บันทึก");
+    console.log("เปิดอ่านอีเมลธนาคาร บันทึกเมื่อกดปุ่มเท่านั้น");
   }
 
   return { ...source, prepare, processMessage, readWaitingMails };

@@ -11,7 +11,7 @@ export function createHandlers(
   /** ข้อความจากสคริปต์เป็นอีเมล ที่เหลือเป็นสลิป */
   function processMessage(
     message: Message,
-    manual?: { attachmentId?: string },
+    manual?: { attachmentId?: string; apart?: boolean },
   ): Promise<boolean> {
     if (mails.accepts(message)) return mails.processMessage(message, !!manual);
     mails.checkWebhook(message);

@@ -5,12 +5,13 @@ import { MAX_IMAGE_BYTES, sniffImage } from "../lib/slips/image";
 import {
   ingestSlip,
   SlipUnreadableError,
+  type IngestInput,
   type IngestResult,
 } from "../lib/slips/ingest";
 import type { SlipImage, SlipReader } from "../lib/slips/read";
 import type { Config } from "./config";
 import { downloadFile, DownloadError, replyTo, type Reply } from "./messages";
-import { retryRow, txMessage } from "./ui";
+import { apartRow, retryRow, txMessage } from "./ui";
 
 export type SlipFlowDeps = {
   db: Db;
@@ -56,7 +57,7 @@ export function createSlipFlow(deps: SlipFlowDeps) {
     sentAt: Date,
     messageUrl: string | null,
     note: string | null,
-    reread = false,
+    options: Pick<IngestInput, "reread" | "apart"> = {},
   ) =>
     ingestSlip(db, deps.readSlip, {
       attachmentId: attachment.id,
@@ -65,10 +66,14 @@ export function createSlipFlow(deps: SlipFlowDeps) {
       messageUrl,
       note,
       ownerNames: config.ownerNames,
-      reread,
+      ...options,
     });
 
-  function resultMessage(result: IngestResult): Reply {
+  /** apart คือปุ่มให้บันทึกสลิปนี้แยก ไม่มีเมื่อกลับไปอ่านรูปเดิมไม่ได้ */
+  function resultMessage(
+    result: IngestResult,
+    apart?: ReturnType<typeof apartRow>,
+  ): Reply {
     switch (result.kind) {
       case "saved":
         return txMessage(
@@ -84,6 +89,19 @@ export function createSlipFlow(deps: SlipFlowDeps) {
         );
       case "duplicate":
         return txMessage(result.tx, "สลิปนี้บันทึกไว้แล้ว ไม่ได้บันทึกซ้ำ");
+      case "from_mail": {
+        const body = txMessage(
+          result.tx,
+          [
+            "อาจเป็นรายการเดียวกับที่บันทึกจากอีเมลไว้แล้ว จึงยังไม่ได้บันทึกสลิปนี้",
+            apart
+              ? 'ถ้าเป็นคนละรายการ กด "บันทึกแยก"'
+              : "ถ้าเป็นคนละรายการ ส่งรูปนี้ในห้องโดยไม่ใช้ /slip แล้วกดปุ่มที่ขึ้นมา",
+          ].join("\n"),
+        );
+        if (apart) body.components.push(apart);
+        return body;
+      }
       case "not_slip":
         return {
           content:
@@ -112,7 +130,7 @@ export function createSlipFlow(deps: SlipFlowDeps) {
    */
   async function processMessage(
     message: Message,
-    manual?: { attachmentId?: string },
+    manual?: { attachmentId?: string; apart?: boolean },
   ): Promise<boolean> {
     if (
       message.author.id !== config.ownerId ||
@@ -132,11 +150,11 @@ export function createSlipFlow(deps: SlipFlowDeps) {
           message.createdAt,
           message.url,
           message.content,
-          !!manual,
+          { reread: !!manual, apart: manual?.apart },
         );
         if (result.kind === "already_processed" && !result.tx && !manual)
           continue;
-        body = resultMessage(result);
+        body = resultMessage(result, apartRow(message.id, attachment.id));
         if (result.kind === "not_slip")
           body.components = retryRow(message.id, attachment.id);
       } catch (error) {

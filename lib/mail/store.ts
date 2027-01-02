@@ -51,6 +51,20 @@ export const waitingMails = (db: Db) =>
     )
     .orderBy(sql`random()`);
 
+const EMPTY = {
+  transactionId: null,
+  direction: null,
+  amountSatang: null,
+  occurredAt: null,
+  timeGuessed: false,
+  ownKind: null,
+  bank: null,
+  ownAccount: null,
+  counterAccount: null,
+  counterName: null,
+  counterBank: null,
+};
+
 function columnsOf(reading: MailReading | null, accounts: OwnAccount[]) {
   if (reading?.kind !== "transaction")
     return { outcome: reading?.kind ?? ("waiting" as const) };
@@ -70,27 +84,37 @@ function columnsOf(reading: MailReading | null, accounts: OwnAccount[]) {
   };
 }
 
+/** แถวที่ watchMail จะเขียนสำหรับฉบับนี้ รายการละแถว */
+export const mailRows = (
+  { mailId, messageId }: MailRef,
+  readings: readonly (MailReading | null)[],
+  accounts: OwnAccount[],
+  // รายงานนับตามเวลานี้ ฉบับที่เคยรออ่านจึงต้องได้เวลาใหม่
+  processedAt = new Date(),
+): BankMailRow[] =>
+  readings.map((reading, i) => ({
+    ...EMPTY,
+    mailId: rowId(mailId, i),
+    messageId,
+    ...columnsOf(reading, accounts),
+    processedAt,
+  }));
+
 /**
- * จำผลอ่านในโหมดแจ้งอย่างเดียว ไม่แตะรายการเงิน reading เป็น null เมื่อยังอ่านไม่ได้ เช่น โควตาหมด
+ * จำผลอ่าน ไม่แตะรายการเงิน reading เป็น null เมื่อยังอ่านไม่ได้ เช่น โควตาหมด
  * หลายรายการในฉบับเดียวจำได้ครบหรือไม่จำเลย
  * คืน false ถ้าฉบับนี้อ่านสำเร็จไปแล้ว ผลเดิมไม่เปลี่ยน
  */
 export async function watchMail(
   db: Db,
-  { mailId, messageId }: MailRef,
+  ref: MailRef,
   reading: MailReading | MailReadings | null,
   accounts: OwnAccount[],
 ): Promise<boolean> {
-  const [first, ...others] = Array.isArray(reading) ? reading : [reading];
-  // รายงานนับตามเวลานี้ ฉบับที่เคยรออ่านจึงต้องได้เวลาใหม่
-  const processedAt = new Date();
-  const valuesOf = (item: MailReading | null) => ({
-    messageId,
-    ...columnsOf(item, accounts),
-    processedAt,
-  });
+  const readings = Array.isArray(reading) ? reading : [reading];
+  const [first, ...others] = mailRows(ref, readings, accounts);
   return db.transaction(async (t) => {
-    const values = valuesOf(first);
+    const { mailId, ...values } = first!;
     const written = await t
       .insert(bankMails)
       .values({ mailId, ...values })
@@ -101,13 +125,7 @@ export async function watchMail(
       })
       .returning({ mailId: bankMails.mailId });
     if (written.length === 0) return false;
-    if (others.length > 0)
-      await t.insert(bankMails).values(
-        others.map((item, i) => ({
-          mailId: rowId(mailId, i + 1),
-          ...valuesOf(item),
-        })),
-      );
+    if (others.length > 0) await t.insert(bankMails).values(others);
     return true;
   });
 }

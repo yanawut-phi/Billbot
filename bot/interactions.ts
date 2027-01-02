@@ -1,7 +1,5 @@
 import {
-  DiscordAPIError,
   MessageFlags,
-  RESTJSONErrorCodes,
   type AttachmentBuilder,
   type ButtonInteraction,
   type ChatInputCommandInteraction,
@@ -22,25 +20,19 @@ import { createBudgetCommand } from "./budget";
 import type { Config } from "./config";
 import { parseCustomId } from "./custom-id";
 import { saveEdit } from "./edit";
-import { mailFileOf } from "./mail-source";
+import { saveFromMail } from "./mail-save";
 import { createManualCommands } from "./manual";
 import type { SerialQueue } from "./queue";
 import { createRecurringCommand, recordRecurring } from "./recurring";
+import { createRetry } from "./retry";
 import { createSlipCommand } from "./slip-command";
 import type { Reply } from "./messages";
 import type { SlipFlow } from "./slip-flow";
-import {
-  confirmDelete,
-  editModal,
-  GONE,
-  IMAGE_GONE,
-  NOT_READING_MAIL,
-  txMessage,
-} from "./ui";
+import { confirmDelete, editModal, GONE, txMessage } from "./ui";
 
 export type InteractionDeps = {
   db: Db;
-  config: Pick<Config, "ownerId" | "channelId"> &
+  config: Pick<Config, "ownerId" | "channelId" | "ownAccounts"> &
     Partial<Pick<Config, "summaryChannelId">>;
   queue: SerialQueue;
   slipChannel: () => Promise<Pick<GuildTextBasedChannel, "send" | "messages">>;
@@ -58,7 +50,6 @@ function explain(error: unknown): string {
 /** คำสั่ง / ปุ่ม และหน้าต่างแก้ไข */
 export function createInteractions(deps: InteractionDeps, flow: SlipFlow) {
   const { db, config, queue, logError } = deps;
-  const retrying = new Set<string>();
 
   /** คำสั่งหมดอายุใน 15 นาที ถ้าคิวยาวเกินนั้นให้ส่งเป็นข้อความธรรมดาแทน */
   const deliver = (
@@ -76,6 +67,7 @@ export function createInteractions(deps: InteractionDeps, flow: SlipFlow) {
     deliver,
     logError,
   });
+  const retry = createRetry(deps, flow);
   const manualCommand = createManualCommands(db, deliver, logError);
   const budgetCommand = createBudgetCommand(db);
   const recurringCommand = createRecurringCommand(
@@ -101,54 +93,17 @@ export function createInteractions(deps: InteractionDeps, flow: SlipFlow) {
     else await manualCommand(interaction);
   }
 
-  async function onRetry(
-    interaction: ButtonInteraction,
-    messageId: string,
-    attachmentId?: string,
-  ): Promise<void> {
-    if (retrying.has(interaction.customId)) {
-      await interaction.deferUpdate();
-      return;
-    }
-    retrying.add(interaction.customId);
-    try {
-      // คงปุ่มไว้ ถ้าบอทดับกลางทางจะได้กดใหม่ได้
-      await interaction.update({ content: "กำลังลองอ่านใหม่…" });
-      const problem = await queue.add(async () => {
-        const channel = await deps.slipChannel();
-        // ลิงก์ไฟล์ของ Discord หมดอายุ จึงไม่ใช้ข้อความที่จำไว้
-        const original = await channel.messages.fetch({
-          message: messageId,
-          force: true,
-        });
-        if (await flow.processMessage(original, { attachmentId })) return null;
-        return mailFileOf(original) ? NOT_READING_MAIL : IMAGE_GONE;
-      });
-      if (problem) await interaction.message.edit(problem);
-      else await interaction.message.delete().catch(logError);
-    } catch (error) {
-      const deleted =
-        error instanceof DiscordAPIError &&
-        error.code === RESTJSONErrorCodes.UnknownMessage;
-      if (!deleted) logError(error);
-      await interaction.message.edit(
-        deleted
-          ? {
-              content: "ข้อความที่มีรูปถูกลบไปแล้ว ส่งรูปมาใหม่ได้เลย",
-              components: [],
-            }
-          : { content: "ลองใหม่ไม่สำเร็จ รอสักครู่แล้วกดอีกครั้ง" },
-      );
-    } finally {
-      retrying.delete(interaction.customId);
-    }
-  }
-
   async function onButton(interaction: ButtonInteraction): Promise<void> {
     const action = parseCustomId(interaction.customId);
     switch (action?.kind) {
       case "retry":
-        return onRetry(interaction, action.messageId, action.attachmentId);
+        return retry(interaction, action);
+      case "saveMail":
+        return saveFromMail(
+          { db, queue, accounts: config.ownAccounts },
+          interaction,
+          action,
+        );
       case "recurring":
         return recordRecurring(db, interaction, action);
       case "edit": {

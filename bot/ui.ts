@@ -164,16 +164,6 @@ export const GONE = {
   embeds: [],
   components: [],
 };
-export const IMAGE_GONE = {
-  content: "ไม่มีรูปนี้ในข้อความแล้ว ส่งรูปมาใหม่ได้เลย",
-  components: [],
-};
-/** คงปุ่มไว้ให้กดใหม่หลังแก้ค่าแล้ว เจอเมื่อเปิดบอทไว้สองที่แล้วตั้งค่าไม่เหมือนกัน */
-export const NOT_READING_MAIL = {
-  content:
-    "บอทที่เปิดอยู่ไม่ได้อ่านอีเมลจาก webhook นี้ ตรวจค่า `MAIL_WEBHOOK_ID` ของบอท เปิดบอทใหม่ แล้วกดอีกครั้ง",
-};
-
 export const confirmDelete = (id: string) => [
   row(
     button(customId.confirmDelete(id), "ยืนยันลบ", ButtonStyle.Danger),
@@ -190,6 +180,15 @@ export const retryRow = (messageId: string, attachmentId: string) => [
     ),
   ),
 ];
+
+export const apartRow = (messageId: string, attachmentId: string) =>
+  row(
+    button(
+      customId.apart(messageId, attachmentId),
+      "บันทึกแยก",
+      ButtonStyle.Primary,
+    ),
+  );
 
 export function editModal(tx: Transaction): ModalBuilder {
   // ห้ามตัดค่าเดิม เพราะกดบันทึกแล้วส่วนที่ตัดจะหาย อีโมจิหนึ่งตัวนับเป็นสองหน่วย จึงยาวเกิน max ได้

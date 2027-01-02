@@ -2,6 +2,7 @@ import { EmbedBuilder } from "discord.js";
 import { dayKey, thai } from "../lib/dates";
 import type { Db } from "../lib/db/client";
 import type { BankMailRow } from "../lib/db/schema";
+import { accountLabel } from "../lib/mail/accounts";
 import { compareWithSlips, type MailTx } from "../lib/mail/match";
 import { formatBaht } from "../lib/money";
 import { formatPeriod, periodRange } from "../lib/periods";
@@ -22,8 +23,10 @@ const time = thai({ hour: "2-digit", minute: "2-digit" });
 
 function missingLine(mail: MailTx): string {
   const out = mail.direction === "out";
-  const account = mail.counterAccount && `บัญชีลงท้าย ${mail.counterAccount}`;
-  const other = [mail.counterName ?? account, mail.counterBank]
+  const other = [
+    mail.counterName ?? accountLabel(mail.counterAccount),
+    mail.counterBank,
+  ]
     .filter((part) => part != null)
     .join(" ");
   return [
@@ -37,13 +40,14 @@ function missingLine(mail: MailTx): string {
     .join(" ");
 }
 
-const OTHERS: [BankMailRow["outcome"], string][] = [
-  ["unreadable", "อ่านไม่ออก"],
-  ["waiting", "รออ่าน"],
-  ["not_transaction", "ไม่ใช่รายการเงิน"],
+const OTHERS: [string, string, BankMailRow["outcome"][]][] = [
+  ["ลบหลังบันทึก", "รายการ", ["saved", "matched"]],
+  ["อ่านไม่ออก", "ฉบับ", ["unreadable"]],
+  ["รออ่าน", "ฉบับ", ["waiting"]],
+  ["ไม่ใช่รายการเงิน", "ฉบับ", ["not_transaction"]],
 ];
 
-/** ส่งรายงานเทียบอีเมลธนาคารกับสลิปวันละครั้ง ถ้าไม่มีอีเมลเลยจะไม่ส่ง ไม่แก้รายการเงิน */
+/** ส่งรายงานเทียบอีเมลธนาคารกับรายการที่บันทึกวันละครั้ง ถ้าไม่มีอีเมลเลยจะไม่ส่ง ไม่แก้รายการเงิน */
 export async function sendMailReport(
   db: Db,
   send: (body: { embeds: EmbedBuilder[] }) => Promise<unknown>,
@@ -66,13 +70,13 @@ export async function sendMailReport(
     .join(" ถึง ");
   const description = [
     total > 0 &&
-      `อีเมลแจ้ง ${total} รายการ ตรงกับสลิป ${matched.length} ไม่พบสลิป ${missing.length}`,
-    ...OTHERS.map(([outcome, label]) => {
-      const count = others.filter((mail) => mail.outcome === outcome).length;
-      return count > 0 && `${label} ${count} ฉบับ`;
+      `อีเมลแจ้ง ${total} รายการ บันทึกแล้ว ${matched.length} ยังไม่บันทึก ${missing.length}`,
+    ...OTHERS.map(([label, unit, outcomes]) => {
+      const count = others.filter((m) => outcomes.includes(m.outcome)).length;
+      return count > 0 && `${label} ${count} ${unit}`;
     }),
     missing.length > 0 &&
-      `\nไม่พบสลิปของรายการเหล่านี้\n${fitLines(missing.map(missingLine), "รายการ")}`,
+      `\nยังไม่ได้บันทึก กดปุ่มใต้อีเมลหรือส่งสลิปในห้องสลิปได้\n${fitLines(missing.map(missingLine), "รายการ")}`,
   ]
     .filter(Boolean)
     .join("\n");
@@ -80,7 +84,7 @@ export async function sendMailReport(
     embeds: [
       new EmbedBuilder()
         .setColor(0x7c6cf0)
-        .setTitle(`เทียบอีเมลธนาคารกับสลิป ${period}`)
+        .setTitle(`เทียบอีเมลธนาคารกับรายการที่บันทึก ${period}`)
         .setDescription(description)
         .setFooter({
           text: "นับตามวันที่บอทอ่านอีเมล รายงานนี้ไม่แก้รายการที่บันทึกไว้",

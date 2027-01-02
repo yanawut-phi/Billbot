@@ -2,8 +2,9 @@ import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { reportDay, sendMailReport } from "../bot/mail-report";
 import type { Db } from "../lib/db/client";
 import { bankMails, type BankMailRow } from "../lib/db/schema";
+import { recordMail } from "../lib/mail/record";
 import { ingestSlip } from "../lib/slips/ingest";
-import { listTransactions } from "../lib/transactions";
+import { deleteTransaction, listTransactions } from "../lib/transactions";
 import { clearDb, slip, testDb } from "./helpers";
 
 let db: Db;
@@ -55,8 +56,8 @@ const report = async (now = MORNING) => {
   return send.mock.calls.map(([body]) => body.embeds[0].toJSON());
 };
 
-describe("รายงานเทียบอีเมลกับสลิป", () => {
-  it("บอกจำนวนที่ตรง และรายละเอียดของฉบับที่ไม่พบสลิป", async () => {
+describe("รายงานเทียบอีเมลกับรายการที่บันทึก", () => {
+  it("บอกจำนวนที่บันทึกแล้ว และรายละเอียดของฉบับที่ยังไม่บันทึก", async () => {
     await add();
     await add({
       amountSatang: 1_250_50,
@@ -74,11 +75,13 @@ describe("รายงานเทียบอีเมลกับสลิป"
     const before = await listTransactions(db, {});
     const [embed, ...rest] = await report();
     expect(rest).toEqual([]);
-    expect(embed.title).toBe("เทียบอีเมลธนาคารกับสลิป 30 ธันวาคม 2569");
+    expect(embed.title).toBe(
+      "เทียบอีเมลธนาคารกับรายการที่บันทึก 30 ธันวาคม 2569",
+    );
     expect(embed.description.split("\n")).toEqual([
-      "อีเมลแจ้ง 3 รายการ ตรงกับสลิป 1 ไม่พบสลิป 2",
+      "อีเมลแจ้ง 3 รายการ บันทึกแล้ว 1 ยังไม่บันทึก 2",
       "",
-      "ไม่พบสลิปของรายการเหล่านี้",
+      "ยังไม่ได้บันทึก กดปุ่มใต้อีเมลหรือส่งสลิปในห้องสลิปได้",
       "• 30 ธ.ค. 09:00 เกียรตินาคินภัทร +60.00 จาก บัญชีลงท้าย 4321",
       "• 30 ธ.ค. 18:05 ไทยพาณิชย์ -1,250.50 ไปยัง ร้าน\\*ก\\* กสิกรไทย",
     ]);
@@ -89,8 +92,20 @@ describe("รายงานเทียบอีเมลกับสลิป"
     await sendSlip("60", 12, 31);
     const [embed] = await report();
     expect(embed.description).toBe(
-      "อีเมลแจ้ง 1 รายการ ตรงกับสลิป 1 ไม่พบสลิป 0",
+      "อีเมลแจ้ง 1 รายการ บันทึกแล้ว 1 ยังไม่บันทึก 0",
     );
+  });
+  it("ฉบับที่กดบันทึกแล้วไม่ถูกทวง และบอกเมื่อถูกลบทีหลัง", async () => {
+    await add({ mailId: "kept" });
+    await add({ mailId: "deleted", amountSatang: 70_00 });
+    await recordMail(db, "kept", null, []);
+    const { tx } = (await recordMail(db, "deleted", null, []))!;
+    await deleteTransaction(db, tx.id);
+    const [embed] = await report();
+    expect(embed.description.split("\n")).toEqual([
+      "อีเมลแจ้ง 1 รายการ บันทึกแล้ว 1 ยังไม่บันทึก 0",
+      "ลบหลังบันทึก 1 รายการ",
+    ]);
   });
   it("บอกจำนวนฉบับที่อ่านไม่ออก รออ่าน และไม่ใช่รายการ", async () => {
     await add({ ...blank, outcome: "unreadable" });
@@ -173,7 +188,7 @@ describe("ส่งเมื่อไร", () => {
     const [embed, ...rest] = await report(at("2027-01-05T09:00"));
     expect(rest).toEqual([]);
     expect(embed.title).toBe(
-      "เทียบอีเมลธนาคารกับสลิป 31 ธันวาคม 2569 ถึง 2 มกราคม 2570",
+      "เทียบอีเมลธนาคารกับรายการที่บันทึก 31 ธันวาคม 2569 ถึง 2 มกราคม 2570",
     );
     expect(embed.description).toContain("อีเมลแจ้ง 2 รายการ");
   });

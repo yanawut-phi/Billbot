@@ -1,5 +1,8 @@
+import { sql } from "drizzle-orm";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Db } from "../lib/db/client";
+import { bankMails } from "../lib/db/schema";
+import { recordMail } from "../lib/mail/record";
 import {
   ingestSlip,
   SlipUnreadableError,
@@ -272,6 +275,130 @@ describe("บันทึกสลิป", () => {
       ingestSlip(db, async () => Promise.reject(new Error("API")), input("a1")),
     ).rejects.toThrow("API");
     expect((await add("a1")).kind).toBe("saved");
+  });
+});
+
+describe("สลิปที่ส่งหลังกดบันทึกจากอีเมล", () => {
+  /** จ่าย 1,250.50 เวลา 14:05 จากกสิกรไทย ตรงกับสลิปตัวอย่าง */
+  async function fromMail(over: Partial<typeof bankMails.$inferInsert> = {}) {
+    await db.insert(bankMails).values({
+      mailId: "m1",
+      outcome: "watched",
+      direction: "out",
+      amountSatang: 1250_50,
+      occurredAt: new Date("2026-12-30T07:05:00Z"),
+      bank: "กสิกรไทย",
+      ownAccount: "1234",
+      counterName: "ร้านข้าวแกงป้าแดง",
+      ...over,
+    });
+    return (await recordMail(db, "m1", "อาหาร", []))!.tx;
+  }
+  const all = () => listTransactions(db, {});
+
+  it.each<[string, Partial<SlipData>, object?]>([
+    ["เวลาตรงกัน", {}],
+    ["ไม่มีเลขอ้างอิง", { reference: null }],
+    ["เวลาต่างกันสองนาที", { minute: 7 }],
+    ["อ่านเวลาบนสลิปไม่ออก", { hour: null, minute: null }],
+    ["อ่านวันที่บนสลิปไม่ออก", { day: null }],
+    [
+      "อีเมลอ่านเวลาไม่ออก",
+      { hour: 20 },
+      { timeGuessed: true, occurredAt: new Date("2026-12-29T17:00:00Z") },
+    ],
+    ["ไม่รู้ว่าเงินเข้าหรือออก", { sender: { name: null, bank: null } }],
+  ])("%s ถามก่อน ยังไม่บันทึก", async (_, data, mail = {}) => {
+    const tx = await fromMail(mail);
+    expect(await add("a1", data)).toMatchObject({
+      kind: "from_mail",
+      tx: { id: tx.id },
+    });
+    expect(await all()).toHaveLength(1);
+    // ไม่จำว่าอ่านรูปนี้แล้ว ถ้าตอบไม่สำเร็จจะได้ถามใหม่
+    expect(await add("a1", data)).toMatchObject({ kind: "from_mail" });
+  });
+  it("ทำรายการคาบเกี่ยวเที่ยงคืน ยังถามก่อน", async () => {
+    await fromMail({ occurredAt: new Date("2026-12-30T17:01:00Z") });
+    expect(await add("a1", { hour: 23, minute: 59 })).toMatchObject({
+      kind: "from_mail",
+    });
+  });
+  it("สลิปโอนให้ตัวเองของเงินออมที่บันทึกจากอีเมลแล้ว ถามก่อน", async () => {
+    await fromMail();
+    const own = { name: "นาย สมชาย จ***", bank: "ออมสิน" };
+    expect(await add("a1", { receiver: own })).toMatchObject({
+      kind: "from_mail",
+    });
+  });
+  it("แก้ยอดหรือเวลาของรายการจากอีเมลไปแล้ว ยังรู้ว่าอาจซ้ำ", async () => {
+    const { id } = await fromMail();
+    await updateTransaction(db, id, {
+      amountSatang: 1,
+      occurredAt: new Date(),
+    });
+    expect(await add("a1")).toMatchObject({ kind: "from_mail" });
+  });
+  it("เจ้าของบอกว่าคนละรายการ บันทึกแยก และจำสลิปใบนั้นได้", async () => {
+    await fromMail();
+    await add("a1", { qrReference: "QR-0001" });
+    expect(
+      await add("a1", { qrReference: "QR-0001" }, { apart: true }),
+    ).toMatchObject({ kind: "saved", tx: { amountSatang: 125050 } });
+    expect(await all()).toHaveLength(2);
+    expect(await add("a2")).toMatchObject({ kind: "duplicate" });
+    expect(await add("a3", { qrReference: "QR-0001" })).toMatchObject({
+      kind: "duplicate",
+    });
+    expect(await all()).toHaveLength(2);
+  });
+  it("บันทึกแยกใบที่ไม่มีเลขอ้างอิงแล้วส่งซ้ำ นับว่าซ้ำกับสลิป ไม่ถามอีก", async () => {
+    await fromMail();
+    const data = { reference: null };
+    const saved = await add("a1", data, { apart: true });
+    expect(saved).toMatchObject({ kind: "saved" });
+    expect(await add("a2", data)).toMatchObject({
+      kind: "duplicate",
+      tx: { id: (saved as { tx: { id: string } }).tx.id },
+    });
+  });
+  it.each<[string, Partial<SlipData>]>([
+    ["ห่างกันเกินสองนาที", { minute: 8 }],
+    ["ยอดไม่เท่ากัน", { amount: "1,250.51" }],
+    ["จากบัญชีธนาคารอื่น", { sender: { name: "สมชาย จริงใจ", bank: "SCB" } }],
+    [
+      "เป็นเงินเข้า",
+      {
+        sender: { name: "วิภา ตัวอย่าง", bank: null },
+        receiver: { name: "สมชาย จริงใจ", bank: null },
+      },
+    ],
+    ["อ่านเวลาไม่ออกและคนละวัน", { day: 29, hour: null }],
+  ])("%s เป็นคนละรายการ บันทึกตามปกติ", async (_, data) => {
+    await fromMail();
+    expect(await add("a1", data)).toMatchObject({ kind: "saved" });
+    expect(await all()).toHaveLength(2);
+  });
+  it("ลบรายการจากอีเมลไปแล้ว บันทึกสลิปตามปกติ", async () => {
+    await deleteTransaction(db, (await fromMail()).id);
+    expect(await add("a1")).toMatchObject({ kind: "saved" });
+  });
+  it("อีเมลที่ยังไม่ได้กดบันทึก ไม่ขวางสลิป", async () => {
+    await db.insert(bankMails).values({
+      mailId: "m1",
+      outcome: "watched",
+      direction: "out",
+      amountSatang: 1250_50,
+      occurredAt: new Date("2026-12-30T07:05:00Z"),
+    });
+    expect(await add("a1")).toMatchObject({ kind: "saved" });
+  });
+  it("ยังไม่ได้เพิ่มตารางอีเมล สลิปยังบันทึกได้", async () => {
+    const old = await testDb();
+    await old.execute(sql`drop table bank_mails`);
+    expect(
+      await ingestSlip(old, async () => slip(), input("a1")),
+    ).toMatchObject({ kind: "saved" });
   });
 });
 

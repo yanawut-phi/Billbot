@@ -40,20 +40,30 @@ export function parseOwnAccounts(value: string): OwnAccount[] {
   return accounts;
 }
 
-/**
- * ชนิดของบัญชีถ้าเป็นของเจ้าของ ไม่อย่างนั้นเป็น null
- * ถ้ารู้ธนาคารต้องตรงด้วย เพราะเลขท้ายของคนอื่นอาจซ้ำกับของเจ้าของ
- */
+/** ใช้แทนชื่อเมื่อรู้แค่เลขท้าย */
+export const accountLabel = (account: string | null) =>
+  account && `บัญชีลงท้าย ${account}`;
+
+/** บัญชีของเจ้าของที่ตรงกับเลขท้ายนี้ ถ้ารู้ธนาคารต้องตรงด้วย เพราะเลขท้ายของคนอื่นอาจซ้ำกับของเจ้าของ */
+export function findOwnAccounts(
+  accounts: OwnAccount[],
+  bank: string | null,
+  account: string | null,
+): OwnAccount[] {
+  const known = knownBank(bank);
+  return accounts.filter(
+    (a) => a.tail === account && (!known || a.bank === known),
+  );
+}
+
+/** ชนิดของบัญชีถ้าเป็นของเจ้าของ ไม่อย่างนั้นเป็น null */
 export function ownAccountKind(
   accounts: OwnAccount[],
   bank: string | null,
   account: string | null,
 ): AccountKind | null {
-  const known = knownBank(bank);
   const kinds = new Set(
-    accounts
-      .filter((a) => a.tail === account && (!known || a.bank === known))
-      .map((a) => a.kind),
+    findOwnAccounts(accounts, bank, account).map((a) => a.kind),
   );
   const [kind] = kinds;
   return kinds.size === 1 ? kind! : null;

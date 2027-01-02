@@ -1,5 +1,6 @@
-import { and, asc, between, eq, gte, lt } from "drizzle-orm";
+import { and, asc, between, eq, gte, inArray, lt, ne } from "drizzle-orm";
 import type { TxType } from "../categories";
+import { dayKey } from "../dates";
 import type { Db } from "../db/client";
 import {
   bankMails,
@@ -8,7 +9,8 @@ import {
   type Transaction,
 } from "../db/schema";
 import { isTableMissing } from "../errors";
-import { isManual } from "../transactions";
+import { periodRange } from "../periods";
+import { isFromMail, isManual } from "../transactions";
 import { knownBank } from "./banks";
 
 /** อีเมลที่มียอด ฐานข้อมูลบังคับแล้วว่าสามช่องนี้ต้องไม่ว่าง */
@@ -18,8 +20,20 @@ export type MailTx = BankMailRow & {
   occurredAt: Date;
 };
 
+/** สิ่งที่ใช้เทียบกับอีเมล สลิปที่ยังไม่บันทึกก็มีครบ */
+type Comparable = Pick<
+  Transaction,
+  "type" | "amountSatang" | "senderBank" | "receiverBank" | "dedupeKey"
+>;
+
+/** บอทอาจขึ้นรุ่นใหม่ก่อนรัน db:migrate */
+function noTable(error: unknown): [] {
+  if (isTableMissing(error)) return [];
+  throw error;
+}
+
 /** นาฬิกาของธนาคารสองแห่งและเวลาบนสลิปต่างกันได้เล็กน้อย */
-const TOLERANCE_MS = 2 * 60_000;
+export const TOLERANCE_MS = 2 * 60_000;
 
 /** สลิปประเภทนี้มีอีเมลขาไหนได้บ้าง โอนให้ตัวเองมีทั้งสองขา */
 const SIDES: Record<TxType, readonly MailTx["direction"][]> = {
@@ -29,26 +43,109 @@ const SIDES: Record<TxType, readonly MailTx["direction"][]> = {
   pending: ["in", "out"],
 };
 
-const gap = (mail: MailTx, slip: Transaction) =>
-  Math.abs(mail.occurredAt.getTime() - slip.occurredAt.getTime());
+type Timed = { occurredAt: Date };
+export const gap = (a: Timed, b: Timed) =>
+  Math.abs(a.occurredAt.getTime() - b.occurredAt.getTime());
+
+/** รายการหนึ่งเป็นคู่ของอีเมลขาออกและขาเข้าได้อย่างละฉบับ */
+export const sideOf = (
+  tx: Pick<Transaction, "id">,
+  mail: Pick<MailTx, "direction">,
+) => `${tx.id}:${mail.direction}`;
+
+/** ฝั่งของรายการเหล่านี้ที่มีอีเมลเป็นคู่แล้ว ไม่นับฉบับ except */
+export async function linkedSides(
+  db: Pick<Db, "select">,
+  txs: Pick<Transaction, "id">[],
+  except = "",
+): Promise<Set<string>> {
+  if (txs.length === 0) return new Set();
+  const rows = await db
+    .select({ id: bankMails.transactionId, direction: bankMails.direction })
+    .from(bankMails)
+    .where(
+      and(
+        inArray(
+          bankMails.transactionId,
+          txs.map((tx) => tx.id),
+        ),
+        ne(bankMails.mailId, except),
+      ),
+    );
+  return new Set(rows.map(({ id, direction }) => `${id}:${direction}`));
+}
 
 /** ชื่อที่อ่านไม่ออกหรือไม่รู้จักไม่ถือว่าขัดกัน */
-function sameBank(mail: MailTx, slip: Transaction): boolean {
-  const own = knownBank(mail.bank);
-  const onSlip = knownBank(
-    mail.direction === "out" ? slip.senderBank : slip.receiverBank,
-  );
-  return !own || !onSlip || own === onSlip;
+function banksAgree(a: string | null, b: string | null): boolean {
+  const [x, y] = [knownBank(a), knownBank(b)];
+  return !x || !y || x === y;
 }
+
+/** ธนาคารของอีกฝ่ายเทียบเฉพาะรายการจากอีเมล เพราะบนสลิป AI อ่านจากโลโก้ซึ่งพลาดได้ */
+function sameBanks(mail: MailTx, tx: Comparable): boolean {
+  const [own, other] =
+    mail.direction === "out"
+      ? [tx.senderBank, tx.receiverBank]
+      : [tx.receiverBank, tx.senderBank];
+  return (
+    banksAgree(mail.bank, own) &&
+    (!isFromMail(tx) || banksAgree(mail.counterBank, other))
+  );
+}
+
+export const sidesAgree = (mail: MailTx, tx: Pick<Transaction, "type">) =>
+  SIDES[tx.type].includes(mail.direction);
+
+const sameExceptTime = (mail: MailTx, tx: Comparable): boolean =>
+  mail.amountSatang === tx.amountSatang &&
+  sidesAgree(mail, tx) &&
+  sameBanks(mail, tx);
 
 /** ไม่มีอะไรขัดกัน จึงอาจเป็นรายการเดียวกัน ยังไม่ได้แปลว่าใช่แน่นอน */
 export const couldBeSame = (mail: MailTx, slip: Transaction): boolean =>
-  mail.amountSatang === slip.amountSatang &&
   !mail.timeGuessed &&
   gap(mail, slip) <= TOLERANCE_MS &&
-  SIDES[slip.type].includes(mail.direction) &&
   !isManual(slip) &&
-  sameBank(mail, slip);
+  sameExceptTime(mail, slip);
+
+/**
+ * รายการที่บันทึกจากอีเมลและอาจเป็นรายการเดียวกับสลิปใบนี้
+ * ถ้าฝั่งใดอ่านเวลาไม่ออก (timed เป็น false) ดูแค่ว่าเป็นวันเดียวกัน เพราะการถามเกินดีกว่าการนับซ้ำ
+ */
+export async function findFromMail(
+  db: Db,
+  slip: Comparable & Timed,
+  timed: boolean,
+): Promise<Transaction | undefined> {
+  const day = dayKey(slip.occurredAt);
+  const { from, to } = periodRange(day);
+  const rows = await db
+    .select({ mail: bankMails, tx: transactions })
+    .from(bankMails)
+    .innerJoin(transactions, eq(transactions.id, bankMails.transactionId))
+    .where(
+      and(
+        eq(bankMails.amountSatang, slip.amountSatang),
+        between(
+          bankMails.occurredAt,
+          new Date(from.getTime() - TOLERANCE_MS),
+          new Date(to.getTime() + TOLERANCE_MS),
+        ),
+      ),
+    )
+    .catch(noTable);
+  const options = rows.flatMap(({ mail, tx }) =>
+    hasAmount(mail) &&
+    isFromMail(tx) &&
+    sameExceptTime(mail, slip) &&
+    (timed && !mail.timeGuessed
+      ? gap(mail, slip) <= TOLERANCE_MS
+      : dayKey(mail.occurredAt) === day)
+      ? { tx, occurredAt: mail.occurredAt }
+      : [],
+  );
+  return options.sort((a, b) => gap(slip, a) - gap(slip, b))[0]?.tx;
+}
 
 /**
  * จับคู่ให้ได้มากที่สุด สลิปหนึ่งใบคู่กับอีเมลขาออกและขาเข้าได้อย่างละฉบับ
@@ -57,6 +154,8 @@ export const couldBeSame = (mail: MailTx, slip: Transaction): boolean =>
 export function pairUp(
   mails: MailTx[],
   slips: Transaction[],
+  /** ฝั่งที่มีคู่แน่นอนแล้ว ดู linkedSides */
+  linked: ReadonlySet<string> = new Set(),
 ): Map<MailTx, Transaction> {
   const taken = new Map<string, { mail: MailTx; slip: Transaction }>();
   const claim = (mail: MailTx, tried: Set<string>): boolean => {
@@ -64,8 +163,8 @@ export function pairUp(
       .filter((slip) => couldBeSame(mail, slip))
       .sort((a, b) => gap(mail, a) - gap(mail, b));
     for (const slip of options) {
-      const place = `${slip.id}:${mail.direction}`;
-      if (tried.has(place)) continue;
+      const place = sideOf(slip, mail);
+      if (linked.has(place) || tried.has(place)) continue;
       tried.add(place);
       const holder = taken.get(place);
       if (holder && !claim(holder.mail, tried)) continue;
@@ -78,21 +177,31 @@ export function pairUp(
   return new Map([...taken.values()].map(({ mail, slip }) => [mail, slip]));
 }
 
-const hasAmount = (mail: BankMailRow): mail is MailTx =>
-  mail.outcome === "watched";
+export const hasAmount = (mail: BankMailRow): mail is MailTx =>
+  mail.amountSatang !== null;
+
+async function existingIds(db: Db, ids: string[]): Promise<Set<string>> {
+  if (ids.length === 0) return new Set();
+  const rows = await db
+    .select({ id: transactions.id })
+    .from(transactions)
+    .where(inArray(transactions.id, ids));
+  return new Set(rows.map(({ id }) => id));
+}
 
 /** ห่างกว่านี้แย่งสลิปใบเดียวกันไม่ได้แล้ว */
 const NEARBY_MS = 60 * 60_000;
 
 type Comparison = {
+  /** กดบันทึกแล้ว หรือมีสลิปของรายการนี้ */
   matched: MailTx[];
   /** เรียงตามเวลาทำรายการ */
   missing: MailTx[];
-  /** ฉบับที่ไม่มียอด เช่น อ่านไม่ออก */
+  /** ไม่ต้องบันทึก เช่น อ่านไม่ออก หรือเจ้าของลบรายการนั้นไปแล้ว */
   others: BankMailRow[];
 };
 
-/** เทียบอีเมลที่อ่านตั้งแต่ from จนก่อน to กับสลิปที่บันทึกไว้ อ่านอย่างเดียว */
+/** เทียบอีเมลที่อ่านตั้งแต่ from จนก่อน to กับรายการที่บันทึกไว้ อ่านอย่างเดียว */
 export async function compareWithSlips(
   db: Db,
   { from, to }: { from: Date | null; to: Date },
@@ -106,13 +215,15 @@ export async function compareWithSlips(
         lt(bankMails.processedAt, to),
       ),
     )
-    .catch((error: unknown) => {
-      // บอทอาจขึ้นรุ่นใหม่ก่อนรัน db:migrate
-      if (isTableMissing(error)) return [];
-      throw error;
-    });
-  const current = rows.filter(hasAmount);
-  const others = rows.filter((mail) => !hasAmount(mail));
+    .catch(noTable);
+  const alive = await existingIds(
+    db,
+    rows.flatMap((mail) => mail.transactionId ?? []),
+  );
+  const isDeleted = (mail: BankMailRow) =>
+    mail.transactionId !== null && !alive.has(mail.transactionId);
+  const current = rows.filter(hasAmount).filter((mail) => !isDeleted(mail));
+  const others = rows.filter((mail) => !hasAmount(mail) || isDeleted(mail));
   if (current.length === 0) return { matched: [], missing: [], others };
 
   const times = current.map((mail) => mail.occurredAt.getTime());
@@ -134,13 +245,18 @@ export async function compareWithSlips(
     .select()
     .from(transactions)
     .where(between(transactions.occurredAt, first, last));
-  const paired = new Set(
-    [...pairUp(nearby.filter(hasAmount), slips).keys()].map((m) => m.mailId),
+  const pairs = pairUp(
+    nearby.filter(hasAmount),
+    slips,
+    await linkedSides(db, slips),
   );
+  const paired = new Set([...pairs.keys()].map((mail) => mail.mailId));
+  const isRecorded = (mail: MailTx) =>
+    mail.transactionId !== null || paired.has(mail.mailId);
   return {
-    matched: current.filter((mail) => paired.has(mail.mailId)),
+    matched: current.filter(isRecorded),
     missing: current
-      .filter((mail) => !paired.has(mail.mailId))
+      .filter((mail) => !isRecorded(mail))
       .sort((a, b) => a.occurredAt.getTime() - b.occurredAt.getTime()),
     others,
   };

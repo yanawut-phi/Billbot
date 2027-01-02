@@ -1,5 +1,6 @@
 import { expect, it } from "vitest";
 import { customId, parseCustomId } from "../bot/custom-id";
+import { SLIP_CATEGORIES } from "../lib/categories";
 import { dayKey } from "../lib/dates";
 
 it("แกะ id ที่สร้างเองได้ครบทุกแบบ", () => {
@@ -46,6 +47,34 @@ it("แกะ id ที่สร้างเองได้ครบทุกแ
     id: "t",
     month: "2026-12",
   });
+  expect(
+    parseCustomId(customId.saveMail("18f0c2a9b7d3e415.2", "อาหาร")),
+  ).toEqual({
+    kind: "saveMail",
+    mailId: "18f0c2a9b7d3e415.2",
+    category: "อาหาร",
+  });
+  expect(parseCustomId(customId.saveMail("m1", null))).toEqual({
+    kind: "saveMail",
+    mailId: "m1",
+    category: null,
+  });
+  expect(parseCustomId(customId.apart("9", "7"))).toEqual({
+    kind: "retry",
+    messageId: "9",
+    attachmentId: "7",
+    apart: true,
+  });
+});
+it("หมวดในปุ่มบันทึกที่ AI เลือกเองไม่ได้ ถือว่าไม่รู้หมวด", () => {
+  for (const raw of ["mail:m1:เงินออม", "mail:m1:แปลก", "mail:m1:"])
+    expect(parseCustomId(raw)).toMatchObject({ mailId: "m1", category: null });
+});
+it("ปุ่มบันทึกยาวไม่เกินที่ Discord รับ", () => {
+  for (const category of SLIP_CATEGORIES)
+    expect(
+      customId.saveMail("18f0c2a9b7d3e415.5", category).length,
+    ).toBeLessThanOrEqual(100);
 });
 it("ปุ่มลองใหม่รุ่นแรกไม่มี id ของรูป", () =>
   expect(parseCustomId("retry:9")).toEqual({ kind: "retry", messageId: "9" }));
@@ -57,6 +86,8 @@ it.each([
   "type-gold:1",
   "type-:1",
   "toString:1",
+  "apart:1",
+  "mail:",
   "recurring:1",
   "recurring:1:2026-13",
   "recurring:1:2026-12-05",

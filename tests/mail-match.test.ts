@@ -218,6 +218,39 @@ describe("เทียบอีเมลกับสลิปที่บัน�
       "waiting",
     ]);
   });
+  it("ฉบับที่กดบันทึกหรือจับคู่แล้วนับว่าบันทึก แม้แก้เวลาของรายการไปแล้ว", async () => {
+    const tx = slip({ occurredAt: new Date("2026-11-01T00:00:00Z") });
+    await db.insert(transactions).values(tx);
+    await db
+      .insert(bankMails)
+      .values([
+        mail({ outcome: "saved", transactionId: tx.id }),
+        mail({ outcome: "matched", transactionId: tx.id, direction: "in" }),
+      ]);
+    const result = await compare();
+    expect(result.matched).toHaveLength(2);
+    expect(result.missing).toEqual([]);
+  });
+  it("รายการที่เจ้าของลบหลังบันทึก ไม่ถูกทวงและไม่นับว่าบันทึก", async () => {
+    await db
+      .insert(bankMails)
+      .values(mail({ outcome: "saved", transactionId: slip().id }));
+    expect(await compare()).toMatchObject({
+      matched: [],
+      missing: [],
+      others: [{ outcome: "saved" }],
+    });
+  });
+  it("รายการที่เป็นคู่ของฉบับอื่นแล้ว ไม่ถูกนับให้ฉบับที่ยังไม่บันทึก", async () => {
+    const tx = slip();
+    const pressed = mail({ outcome: "saved", transactionId: tx.id });
+    const forgotten = mail({ occurredAt: at("12:31") });
+    await db.insert(transactions).values(tx);
+    await db.insert(bankMails).values([forgotten, pressed]);
+    const result = await compare();
+    expect(result.matched.map((m) => m.mailId)).toEqual([pressed.mailId]);
+    expect(result.missing.map((m) => m.mailId)).toEqual([forgotten.mailId]);
+  });
   it("นับเฉพาะฉบับที่อ่านในช่วงนั้น รวมต้นช่วงแต่ไม่รวมท้ายช่วง", async () => {
     const times = ["11:59:59", "12:00", "23:59:59"].map(at);
     await db
