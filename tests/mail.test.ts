@@ -1,5 +1,6 @@
 import { describe, expect, it, test } from "vitest";
 import { interpretMail, type BankMail } from "../lib/mail/check";
+import { interpretMails } from "../lib/mail/split";
 import { createMailReader, type MailData } from "../lib/mail/read";
 import {
   advert,
@@ -13,6 +14,7 @@ import {
   scbLogin,
   scbOut,
 } from "./mails";
+import * as mails from "./mails";
 
 type Sample = { mail: BankMail; answer: MailData };
 /** แปลอีเมลโดยกำหนดคำตอบของ AI เอง over คือส่วนที่ AI ตอบผิด */
@@ -283,6 +285,102 @@ describe("วันเวลาต้องตรงกับอีเมล", (
         { receivedAt: new Date("2026-12-30T02:04:00Z") },
       ),
     ).toMatchObject({ kind: "transaction", timeGuessed: false });
+  });
+});
+
+describe("หลายรายการในอีเมลฉบับเดียว", () => {
+  const [first, second] = mails.SCB_TWO.answers as [MailData, MailData];
+  /** ตอบตามลำดับที่ถูกถาม และจำว่าแต่ละครั้งเห็นข้อความอะไร */
+  const ask = async (answers: MailData[], mail = mails.SCB_TWO.mail) => {
+    const seen: string[] = [];
+    const readings = await interpretMails(
+      mail,
+      async ({ text }) => answers[seen.push(text) - 1]!,
+      OWNER,
+    );
+    return { readings, seen };
+  };
+
+  it("ได้ครบทุกรายการ ยอดและเวลาของใครของมัน", async () => {
+    const { readings, seen } = await ask([first, second]);
+    expect(readings).toMatchObject([
+      {
+        kind: "transaction",
+        amountSatang: 5000,
+        occurredAt: new Date("2026-12-30T02:05:00Z"),
+        ownAccount: "1234",
+        counterparty: { account: "5678", bank: "เกียรตินาคินภัทร" },
+      },
+      {
+        kind: "transaction",
+        amountSatang: 120000,
+        occurredAt: new Date("2026-12-30T02:07:00Z"),
+        ownAccount: "1234",
+        counterparty: { account: "4321", bank: "กสิกรไทย" },
+      },
+    ]);
+    expect(seen).toHaveLength(2);
+    for (const text of seen) expect(text).toContain("โดยทำธุรกรรมดังนี้");
+    expect(seen[0]).not.toContain("1,200.00");
+    expect(seen[1]).not.toContain("50.00");
+  });
+  it("AI ตอบยอดของอีกรายการ ไม่รับทั้งฉบับ และบอกว่ารายการไหน", async () => {
+    const { readings } = await ask([first, { ...second, amount: "50.00" }]);
+    expect(readings).toEqual([unreadable("รายการที่ 2 จาก 2: ไม่พบยอด")]);
+  });
+  it("มีเลขข้อนำหน้า หรือมีตัวอักษรที่มองไม่เห็นในหัวข้อ ก็แยกได้", async () => {
+    const mark = (before: string) =>
+      mails.SCB_TWO.mail.text.replaceAll("ประเภทของรายการ", before);
+    for (const text of [
+      mark("1. ประเภทของรายการ"),
+      mark("ประเภท\u200bของรายการ"),
+    ]) {
+      const { readings } = await ask([first, second], {
+        ...mails.SCB_TWO.mail,
+        text,
+      });
+      expect(readings).toMatchObject([
+        { amountSatang: 5000 },
+        { amountSatang: 120000 },
+      ]);
+    }
+  });
+  it("รายการที่ไม่ใช่เรื่องเงินถูกข้าม ที่เหลือยังอยู่", async () => {
+    const text = mails.SCB_TWO.mail.text.replace(
+      /จาก ธนาคารไทยพาณิชย์ เบอร์บัญชี xxxxxx1234\nไปยัง ธนาคารKBANK.*\n.*1,200.00 บาท/,
+      "เปลี่ยนวงเงินต่อวัน",
+    );
+    const no = { ...second, is_transaction: false };
+    const mail = { ...mails.SCB_TWO.mail, text };
+    expect((await ask([first, no], mail)).readings).toMatchObject([
+      { amountSatang: 5000 },
+    ]);
+  });
+  it("ห้ารายการยังอ่าน มากกว่านั้นไม่ถาม AI", async () => {
+    const [head, item] = mails.scbAlert.mail.text.split(/(?=ประเภทของ)/);
+    const many = (n: number) => ({
+      ...mails.scbAlert.mail,
+      text: head + `${item}\n`.repeat(n),
+    });
+    const five = await ask(Array(5).fill(first), many(5));
+    expect(five.readings).toHaveLength(5);
+    const six = await ask([], many(6));
+    expect(six.readings).toEqual([unreadable("6 รายการ")]);
+    expect(six.seen).toEqual([]);
+  });
+  it("อีเมลรายการเดียวอ่านครั้งเดียว ได้ผลเหมือนเดิม", async () => {
+    for (const { mail, answer } of [scbAlert, scbIn, kkpOut, scbLogin]) {
+      const { readings, seen } = await ask([answer], mail);
+      expect(readings).toEqual([
+        await interpretMail(mail, async () => answer, OWNER),
+      ]);
+      expect(seen).toEqual([mail.text]);
+    }
+  });
+  it("รูปแบบที่แยกไม่ได้และ AI ไม่ทันสังเกต ต้องไม่เหลือแค่รายการแรก", async () => {
+    const text = mails.SCB_TWO.mail.text.replaceAll("ประเภทของรายการ:", "-");
+    const { readings } = await ask([first], { ...mails.SCB_TWO.mail, text });
+    expect(readings).toEqual([unreadable("หลายรายการ")]);
   });
 });
 

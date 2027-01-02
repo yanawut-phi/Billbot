@@ -302,7 +302,7 @@ describe("ติดตั้ง", () => {
 });
 
 describe("ส่งอีเมลใหม่", () => {
-  it.each(["scbOut", "scbIn", "kkpIn", "kkpOut"] as const)(
+  it.each(["scbOut", "scbAlert", "scbIn", "kkpIn", "kkpOut"] as const)(
     "บอทอ่านไฟล์ของ %s ได้ครบ ตั้งแต่ใน Gmail จนเป็นรายการ",
     async (name) => {
       const { mail: source, answer } = mails[name];
@@ -320,11 +320,13 @@ describe("ส่งอีเมลใหม่", () => {
           foundBy: /[\w.-]+@[\w.-]+/.exec(source.from)![0],
           subject: source.subject,
           auth: [auth(domain)],
-          body: plain(source.text),
+          // ไทยพาณิชย์พิมพ์เลขบัญชีของผู้รับเต็ม
+          body: plain(source.text.replace(/(?<=ไปยัง.*)xxxxxx/, "900000")),
         }),
       );
       w.now += 10 * MINUTE;
       w.call("checkMail()", null);
+      expect(w.posts.at(-1)!.file).not.toContain("900000");
       const file = parseMailFile(w.posts.at(-1)!.file!)!;
       expect(file).toMatchObject({
         id: "18f0c2a9b7d3e415",
@@ -690,6 +692,39 @@ describe("แปลงเป็นข้อความ", () => {
     "ยอดคงเหลือ\n\nจำนวนเงิน\n300.00 บาท",
   ])("ไม่มียอดคงเหลือ ไม่ไปปิดยอดของช่องถัดไป %j", (body) => {
     expect(textOf(plain(body)).text).toContain("300.00");
+  });
+  it.each([
+    ["เบอร์บัญชี 9000005678", "เบอร์บัญชี xxxxxx5678"],
+    ["เลขที่บัญชี9000005678จำนวนเงิน", "เลขที่บัญชีxxxxxx5678จำนวนเงิน"],
+    ["บัญชี 123-4-59876-0 ชื่อ", "บัญชี xxxxxx8760 ชื่อ"],
+    ["พร้อมเพย์ 081-234-5678", "พร้อมเพย์ xxxxxx5678"],
+    ["บัตร 1234-5678-9012-3456", "บัตร xxxxxx3456"],
+    ["บัญชี ๙๐๐๐๐๐๕๖๗๘", "บัญชี xxxxxx๕๖๗๘"],
+    ["เลขอ้างอิง: -\nไปยัง 9000005678", "เลขอ้างอิง: -\nไปยัง xxxxxx5678"],
+    ["9000005678 9000004321", "xxxxxx5678 xxxxxx4321"],
+    ["9000005678,9000004321.", "xxxxxx5678,xxxxxx4321."],
+  ])("เลขบัญชีเต็มเหลือแค่สี่ตัวท้าย %j", (body, expected) => {
+    expect(textOf(plain(body)).text).toBe(expected);
+    expect(
+      textOf(plain("ก"), { subject: body.replace("\n", " ") }).subject,
+    ).toBe(expected.replace("\n", " "));
+  });
+  it.each([
+    "จากบัญชี xxxxxx1234 และ X5678 และ xxx-x-x1234-5",
+    "จำนวนเงิน 1,234,567.89 บาท",
+    "จำนวนเงิน 1234567890.00 บาท",
+    "วันที่ 30/12/2026 - 16:39 หรือ 2026-12-30 09:05:42",
+    "โทร 02-777-7777",
+    "หมายเลขอ้างอิง: 202612300905123456",
+    "รหัสอ้างอิง SCB2026123009051234",
+    "Ref. No. : 2026123009051234",
+  ])("ไม่ปิดเลขที่ไม่ใช่เลขบัญชีเต็ม %j", (body) => {
+    expect(textOf(plain(body)).text).toBe(body);
+  });
+  it("ตัวเลขยาวผิดปกติไม่ทำให้สคริปต์ค้าง", () => {
+    const began = performance.now();
+    textOf(plain(`${"1".repeat(200_000)}.55`));
+    expect(performance.now() - began).toBeLessThan(2_000);
   });
   it("หัวข้อที่มีการขึ้นบรรทัดปลอมหัวไฟล์ไม่ได้ และหัวข้อที่เข้ารหัสอ่านออก", () => {
     const words = ["แจ้งผล", "การโอน"].map(

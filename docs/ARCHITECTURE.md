@@ -95,7 +95,9 @@ flowchart TB
   mailflow --> mailmsg[bot/mail-message]
   mailflow --> mailfile[lib/mail/file]
   mailflow --> store[lib/mail/store]
-  mailflow --> check[lib/mail/check]
+  mailflow --> split[lib/mail/split]
+  split --> check[lib/mail/check]
+  store --> split
   mailmsg --> accounts
   mailmsg --> ui
   clock --> alive
@@ -188,11 +190,12 @@ flowchart TB
 | `lib/gemini.ts` | เรียก Gemini ให้ตอบเป็น JSON พร้อมเพดานเวลาและการลองซ้ำ และแปล error เป็นข้อความที่เจ้าของแก้เองได้ ใช้ร่วมกันระหว่างสลิปกับอีเมล |
 | `lib/mail/read.ts` | คำสั่งให้ AI อ่านอีเมลธนาคาร ดู [แบบ](BANK_EMAIL_DESIGN.md) |
 | `lib/mail/file.ts` | แยกหัวกับเนื้อหาของไฟล์ที่ `scripts/gmail/Code.gs` ส่งมา |
+| `lib/mail/split.ts` | แยกอีเมลที่มีหลายรายการ แล้วอ่านทีละรายการ |
 | `lib/mail/check.ts` | เทียบคำตอบของ AI กับข้อความในอีเมล ยอดหรือทิศทางที่ยืนยันไม่ได้ไม่คืนเป็นรายการ |
 | `lib/mail/banks.ts` | รายชื่อธนาคาร: โดเมนของผู้ส่ง และชื่อแบบเต็มกับแบบย่อ เพิ่มธนาคารที่ไฟล์นี้ |
 | `lib/mail/accounts.ts` | อ่าน `OWN_ACCOUNTS` บอกว่าบัญชีไหนเป็นของเจ้าของและเป็นบัญชีใช้จ่ายหรือออม และจัดประเภทรายการจากอีเมล |
 | `lib/slips/qr.ts` | หา QR ในรูป ตรวจตัวตรวจ และแกะเลขอ้างอิง ทำไปพร้อมกับที่ AI อ่าน |
-| `lib/mail/store.ts` | จำผลอ่านของอีเมลแต่ละฉบับลง `bank_mails` |
+| `lib/mail/store.ts` | จำผลอ่านของอีเมลแต่ละฉบับลง `bank_mails` ฉบับที่มีหลายรายการใช้หลายแถว |
 | `lib/mail/match.ts` | หาว่าอีเมลฉบับไหนเป็นรายการเดียวกับสลิปใบไหน อ่านอย่างเดียว |
 | `lib/slips/names.ts` | เทียบชื่อเพื่อแยกรายรับกับรายจ่าย |
 | `lib/transactions.ts` | query ของรายการ |

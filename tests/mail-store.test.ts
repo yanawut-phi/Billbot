@@ -4,7 +4,8 @@ import type { Db } from "../lib/db/client";
 import { bankMails } from "../lib/db/schema";
 import { parseOwnAccounts } from "../lib/mail/accounts";
 import type { MailReading, MailTransaction } from "../lib/mail/check";
-import { getMail, needsReading, watchMail } from "../lib/mail/store";
+import type { MailReadings } from "../lib/mail/split";
+import { getMails, needsReading, watchMail } from "../lib/mail/store";
 import { listTransactions } from "../lib/transactions";
 import { clearDb, testDb } from "./helpers";
 
@@ -78,6 +79,22 @@ describe("จำอีเมลธนาคารที่อ่านแล้�
       occurredAt: null,
     });
   });
+  it("หลายรายการในฉบับเดียว จำได้ทุกรายการตามลำดับ และไม่ปนกับฉบับอื่น", async () => {
+    const item = (amountSatang: number) => ({ ...reading, amountSatang });
+    const many: MailReadings = [item(1), item(2), item(3)];
+    await watchMail(db, { ...MAIL, mailId: `${MAIL.mailId}2` }, reading, []);
+    expect(await watchMail(db, MAIL, many, [])).toBe(true);
+    const saved = await getMails(db, MAIL.mailId);
+    expect(saved.map((mail) => mail.amountSatang)).toEqual([1, 2, 3]);
+    expect(saved.every((mail) => mail.messageId === "700")).toBe(true);
+    expect(await watchMail(db, MAIL, [reading], [])).toBe(false);
+    expect(await getMails(db, MAIL.mailId)).toEqual(saved);
+  });
+  it("จำรายการหลังไม่สำเร็จ ต้องไม่เหลือแค่รายการแรก", async () => {
+    const bad = { ...reading, amountSatang: -1 };
+    await expect(watchMail(db, MAIL, [reading, bad], [])).rejects.toThrow();
+    expect(await getMails(db, MAIL.mailId)).toEqual([]);
+  });
   it("ฉบับเดิมส่งมาซ้ำ ไม่ทับผลเดิม", async () => {
     await watchMail(db, MAIL, reading, []);
     const before = await find();
@@ -102,7 +119,7 @@ describe("จำอีเมลธนาคารที่อ่านแล้�
   });
   it("อ่านเฉพาะฉบับที่ไม่เคยเห็นหรือยังรออยู่", async () => {
     const needed = async (manual: boolean, mailId = MAIL.mailId) =>
-      needsReading(await getMail(db, mailId), manual);
+      needsReading((await getMails(db, mailId))[0], manual);
     expect(await needed(false)).toBe(true);
     await watchMail(db, MAIL, null, []);
     expect(await needed(false)).toBe(true);

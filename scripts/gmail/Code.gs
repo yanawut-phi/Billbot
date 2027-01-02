@@ -135,7 +135,7 @@ function describe_({ id, internalDate, payload }) {
       content:
         "skipped-otp ข้ามอีเมลธนาคารหนึ่งฉบับ เพราะหัวข้อพูดถึง OTP หรือรหัสผ่าน",
     };
-  const text = maskBalance_(textOf_(payload)).slice(0, MAX_TEXT);
+  const text = maskAccounts_(maskBalance_(textOf_(payload))).slice(0, MAX_TEXT);
   return {
     content: "",
     // รูปแบบนี้ต้องตรงกับ lib/mail/file.ts
@@ -144,7 +144,7 @@ function describe_({ id, internalDate, payload }) {
         `id: ${id}`,
         `from: ${from[0]}`,
         `received: ${new Date(Number(internalDate)).toISOString()}`,
-        `subject: ${subject}`,
+        `subject: ${maskAccounts_(subject)}`,
         "",
         text,
       ].join("\n"),
@@ -305,6 +305,18 @@ function maskBalance_(text) {
   return text.replace(
     /((?:คงเหลือ|ยอดเงินที่ใช้ได้|ยอดที่ใช้ได้|balance)[^\p{Nd}\n]{0,40}(?:\n(?:บาท|THB|[^\p{L}\p{M}\p{Nd}\n]){0,10}){0,3})\p{Nd}[\p{Nd},.]*/giu,
     "$1(ปิดไว้)",
+  );
+}
+
+/**
+ * เลขตั้งแต่ 10 หลักขึ้นไป เช่น เลขบัญชี พร้อมเพย์ หรือบัตร เหลือแค่สี่ตัวท้ายซึ่งพอให้บอทรู้ว่าเป็นบัญชีไหน
+ * เว้นเลขอ้างอิงที่มีป้ายบอก และจำนวนเงินที่ไม่มีจุลภาค
+ */
+function maskAccounts_(text) {
+  return text.replace(
+    /((?:อ้างอิง|(?<![a-z])ref(?:erence)?(?![a-z]))(?:[.\s]*(?:no|number|id)(?![a-z]))?[^\p{L}\p{M}\p{Nd}]{0,10}[a-z]{0,10})?(?<!\p{Nd}-?)\p{Nd}(?:-?\p{Nd}){9,}(?!-?\p{Nd}|\.\p{Nd}{2}(?!\p{Nd}))/giu,
+    (number, reference) =>
+      reference ? number : `xxxxxx${number.replace(/-/g, "").slice(-4)}`,
   );
 }
 

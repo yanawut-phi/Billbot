@@ -202,6 +202,9 @@ const CLOCK_SKEW_MS = 10 * 60_000;
 const INCOMING = /(?:คุณ|ท่าน)ได้รับเงิน|รับเงินเข้าบัญชี|receiving funds/i;
 /** เลขบัญชีที่ธนาคารปิดไว้ เช่น xxxxxx1234 X5678 xxx-x-x1234-5 โฆษณาไม่มี */
 const MASKED_ACCOUNT = /(?<![a-z])[x*•][-x*•]*\d{3}/i;
+/** ยอดของรายการตามป้ายที่ธนาคารใช้ ไม่รวมป้ายที่มีคำอื่นต่อท้าย เช่น จำนวนเงินรวมค่าธรรมเนียม */
+const LABELLED_AMOUNT =
+  /จำนวนเงิน(?:บาท|THB|Baht|[^\p{L}\p{M}\p{Nd}])*(\d[\d,]*(?:\.\d+)?)/giu;
 const FAILED = /ไม่สำเร็จ|unsuccessful|failed/i;
 const FAILED_MARK = /\((?:ไม่สำเร็จ|unsuccessful|failed)\)/i;
 
@@ -240,7 +243,12 @@ export async function interpretMail(
   }
   if (failed)
     return unreadable("อีเมลบอกว่ารายการไม่สำเร็จ แต่ AI ตอบว่าสำเร็จ");
-  if (data.several) return unreadable("อีเมลนี้มีหลายรายการ");
+  // AI อาจตอบแค่รายการแรกโดยไม่บอกว่ามีรายการอื่น
+  const labelled = Array.from(text.matchAll(LABELLED_AMOUNT), ([, n]) =>
+    parseBaht(n!),
+  );
+  if (data.several || new Set(labelled).size > 1)
+    return unreadable("อีเมลนี้มีหลายรายการ");
   if (!data.direction) return unreadable("ไม่รู้ว่าเงินเข้าหรือออก");
   if (incoming && data.direction === "out")
     return unreadable("อีเมลบอกว่าเป็นเงินเข้า แต่ AI ตอบว่าเงินออก");

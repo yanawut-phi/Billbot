@@ -76,7 +76,7 @@ describe("รายงานเทียบอีเมลกับสลิป"
     expect(rest).toEqual([]);
     expect(embed.title).toBe("เทียบอีเมลธนาคารกับสลิป 30 ธันวาคม 2569");
     expect(embed.description.split("\n")).toEqual([
-      "อีเมลแจ้งรายการ 3 ฉบับ ตรงกับสลิป 1 ไม่พบสลิป 2",
+      "อีเมลแจ้ง 3 รายการ ตรงกับสลิป 1 ไม่พบสลิป 2",
       "",
       "ไม่พบสลิปของรายการเหล่านี้",
       "• 30 ธ.ค. 09:00 เกียรตินาคินภัทร +60.00 จาก บัญชีลงท้าย 4321",
@@ -89,7 +89,7 @@ describe("รายงานเทียบอีเมลกับสลิป"
     await sendSlip("60", 12, 31);
     const [embed] = await report();
     expect(embed.description).toBe(
-      "อีเมลแจ้งรายการ 1 ฉบับ ตรงกับสลิป 1 ไม่พบสลิป 0",
+      "อีเมลแจ้ง 1 รายการ ตรงกับสลิป 1 ไม่พบสลิป 0",
     );
   });
   it("บอกจำนวนฉบับที่อ่านไม่ออก รออ่าน และไม่ใช่รายการ", async () => {
@@ -132,7 +132,7 @@ describe("รายงานเทียบอีเมลกับสลิป"
     );
     const [embed] = await report();
     expect(embed.description.length).toBeLessThanOrEqual(4096);
-    expect(embed.description).toMatch(/\nและอีก \d+ ฉบับ$/);
+    expect(embed.description).toMatch(/\nและอีก \d+ รายการ$/);
   });
 });
 
@@ -175,7 +175,7 @@ describe("ส่งเมื่อไร", () => {
     expect(embed.title).toBe(
       "เทียบอีเมลธนาคารกับสลิป 31 ธันวาคม 2569 ถึง 2 มกราคม 2570",
     );
-    expect(embed.description).toContain("อีเมลแจ้งรายการ 2 ฉบับ");
+    expect(embed.description).toContain("อีเมลแจ้ง 2 รายการ");
   });
   it("ส่งไม่สำเร็จ รอบหน้าส่งใหม่", async () => {
     await add();

@@ -8,11 +8,12 @@ import {
 import type { Db } from "../lib/db/client";
 import type { BankMailRow } from "../lib/db/schema";
 import { explainAiError } from "../lib/gemini";
-import { interpretMail, type MailReading } from "../lib/mail/check";
+import type { MailReading, MailTransaction } from "../lib/mail/check";
 import { parseMailFile } from "../lib/mail/file";
 import type { MailReader } from "../lib/mail/read";
+import { interpretMails } from "../lib/mail/split";
 import {
-  getMail,
+  getMails,
   needsReading,
   waitingMails,
   watchMail,
@@ -44,7 +45,10 @@ const MAX_FILE_BYTES = 200_000;
 const AI_PAUSE_MS = 60_000;
 
 /** waiting คืออ่านไม่ได้เพราะเรื่องชั่วคราวหรือค่าตั้งผิด อ่านใหม่ได้เองเมื่อแก้แล้ว */
-type Attempt = MailReading | { kind: "waiting"; reason: string };
+type Attempt = [
+  MailReading | { kind: "waiting"; reason: string },
+  ...MailTransaction[],
+];
 type Outcome = "ignored" | "done" | "waiting";
 
 const unreadable = (reason: string): MailReading => ({
@@ -61,7 +65,7 @@ export function createMailFlow(deps: MailFlowDeps) {
   let paused = { until: 0, reason: "" };
 
   async function read(file: Attachment, mailId: string): Promise<Attempt> {
-    if (file.size > MAX_FILE_BYTES) return unreadable("ไฟล์ใหญ่ผิดปกติ");
+    if (file.size > MAX_FILE_BYTES) return [unreadable("ไฟล์ใหญ่ผิดปกติ")];
     try {
       const content = await downloadFile(
         deps.fetch ?? fetch,
@@ -69,32 +73,35 @@ export function createMailFlow(deps: MailFlowDeps) {
         "ไฟล์อีเมล",
       );
       const mail = parseMailFile(content.toString("utf8"));
-      if (mail?.id !== mailId) return unreadable("ไฟล์จากสคริปต์ไม่ครบ");
-      if (!mail.text.trim()) return unreadable("ไม่มีข้อความในอีเมล");
-      const reading = await interpretMail(
+      if (mail?.id !== mailId) return [unreadable("ไฟล์จากสคริปต์ไม่ครบ")];
+      if (!mail.text.trim()) return [unreadable("ไม่มีข้อความในอีเมล")];
+      const readings = await interpretMails(
         mail,
         deps.readMail,
         config.ownerNames,
       );
       paused.until = 0;
-      return reading;
+      return readings;
     } catch (error) {
       if (error instanceof DownloadError)
-        return { kind: "waiting", reason: error.message };
+        return [{ kind: "waiting", reason: error.message }];
       const reason = explainAiError(error);
       if (reason) {
         paused = { until: Date.now() + AI_PAUSE_MS, reason };
-        return { kind: "waiting", reason };
+        return [{ kind: "waiting", reason }];
       }
       logError(error);
-      return unreadable("AI ตอบกลับมาไม่สมบูรณ์");
+      return [unreadable("AI ตอบกลับมาไม่สมบูรณ์")];
     }
   }
 
-  function describe(reading: Attempt, retry: Reply["components"]): Reply {
+  function describe(
+    [reading, ...others]: Attempt,
+    retry: Reply["components"],
+  ): Reply {
     switch (reading.kind) {
       case "transaction":
-        return mailMessage(reading, accounts);
+        return mailMessage([reading, ...others], accounts);
       case "not_transaction":
         return { content: "ทดสอบ: อีเมลฉบับนี้ไม่ใช่รายการเงิน" };
       case "unreadable":
@@ -111,30 +118,32 @@ export function createMailFlow(deps: MailFlowDeps) {
   }
 
   /** ตอบจากที่จำไว้ในฐานข้อมูล ซึ่งไม่มีเหตุผลที่อ่านไม่ออกและหมวด */
-  function recall(mail: BankMailRow, retry: Reply["components"]): Reply {
-    const { direction, amountSatang, occurredAt, bank } = mail;
-    if (direction && amountSatang && occurredAt && bank)
-      return mailMessage(
-        {
-          direction,
-          amountSatang,
-          occurredAt,
-          bank,
-          timeGuessed: mail.timeGuessed,
-          ownAccount: mail.ownAccount,
-          counterparty: {
-            account: mail.counterAccount,
-            name: mail.counterName,
-            bank: mail.counterBank,
-          },
-          category: null,
+  function recall(mails: BankMailRow[], retry: Reply["components"]): Reply {
+    const items = mails.flatMap((mail) => {
+      const { direction, amountSatang, occurredAt, bank } = mail;
+      if (!direction || !amountSatang || !occurredAt || !bank) return [];
+      return {
+        direction,
+        amountSatang,
+        occurredAt,
+        bank,
+        timeGuessed: mail.timeGuessed,
+        ownAccount: mail.ownAccount,
+        counterparty: {
+          account: mail.counterAccount,
+          name: mail.counterName,
+          bank: mail.counterBank,
         },
-        accounts,
-      );
+        category: null,
+      };
+    });
+    if (items.length > 0) return mailMessage(items, accounts);
     return describe(
-      mail.outcome === "not_transaction"
-        ? { kind: "not_transaction" }
-        : unreadable("กดปุ่มเพื่อดูสาเหตุอีกครั้ง"),
+      [
+        mails[0]?.outcome === "not_transaction"
+          ? { kind: "not_transaction" }
+          : unreadable("กดปุ่มเพื่อดูสาเหตุอีกครั้ง"),
+      ],
       retry,
     );
   }
@@ -148,31 +157,33 @@ export function createMailFlow(deps: MailFlowDeps) {
     const { file, mailId } = found;
     const ref = { mailId, messageId: message.id };
     const retry = retryRow(message.id, file.id);
-    const known = await getMail(db, mailId);
+    const seen = await getMails(db, mailId);
+    const [known] = seen;
     if (known && !needsReading(known, manual)) {
       // ข้อความเดิมกลับมาอีกแปลว่ารอบก่อนจำแล้วแต่ตอบไม่ทัน ส่วนข้อความใหม่คือสคริปต์ส่งซ้ำ
       if (manual || known.messageId === message.id)
-        await replyTo(message, recall(known, retry), logError);
+        await replyTo(message, recall(seen, retry), logError);
       return "done";
     }
 
-    const reading: Attempt =
+    const attempt: Attempt =
       !known && Date.now() < paused.until
-        ? { kind: "waiting", reason: paused.reason }
+        ? [{ kind: "waiting", reason: paused.reason }]
         : await read(file, mailId);
+    const [reading, ...others] = attempt;
     if (reading.kind === "waiting") {
       // ไม่เขียนทับฉบับที่รออยู่แล้ว จะได้รู้ว่ารอมาตั้งแต่เมื่อไร
       if (known?.outcome !== "waiting")
         await watchMail(db, ref, null, accounts);
       if (!known || manual)
-        await replyTo(message, describe(reading, retry), logError);
+        await replyTo(message, describe(attempt, retry), logError);
       return "waiting";
     }
-    const answer = () => replyTo(message, describe(reading, retry), logError);
+    const answer = () => replyTo(message, describe(attempt, retry), logError);
     // ฉบับที่ค้างต้องตอบก่อนจำ ถ้าตอบไม่สำเร็จจะได้ยังนับว่าค้างและกลับมาตอบใหม่
     // ฉบับใหม่จำก่อนได้ เพราะตำแหน่งในห้องยังไม่เลื่อน รอบหน้าจึงตอบจากที่จำไว้
     if (known?.outcome === "waiting") await answer();
-    await watchMail(db, ref, reading, accounts);
+    await watchMail(db, ref, [reading, ...others], accounts);
     if (known?.outcome !== "waiting") await answer();
     return "done";
   }

@@ -301,6 +301,70 @@ describe("แจ้งอย่างเดียว ยังไม่บัน
   });
 });
 
+describe("หลายรายการในอีเมลฉบับเดียว", () => {
+  const [first, second] = mails.SCB_TWO.answers as [MailData, MailData];
+  const content = fileOf(mails.SCB_TWO.mail);
+  const titles = (body: any) => body.embeds.map((e: any) => e.toJSON().title);
+  const BOTH = ["เงินออม 50.00 บาท", "รายจ่าย -1,200.00 บาท"];
+
+  it("ตอบครั้งเดียวครบทุกรายการ และจำแยกกัน", async () => {
+    const answers = [first, second];
+    const s = setup({ content, read: async () => answers.shift()! });
+    const message = fromScript();
+    await s.processMessage(message);
+    expect(message.reply).toHaveBeenCalledTimes(1);
+    expect(titles(sent(message))).toEqual(BOTH);
+    expect(sent(message).content.split("\n")).toEqual([
+      "อีเมลนี้มี 2 รายการ",
+      "ทดสอบ ยังไม่ได้บันทึก อ่านจากอีเมลได้ตามนี้",
+    ]);
+    expect(await rows()).toMatchObject([
+      { mailId: ID, amountSatang: 5000 },
+      { mailId: `${ID}.2`, amountSatang: 120000 },
+    ]);
+  });
+  it("ตอบไม่สำเร็จ รอบถัดไปตอบครบจากที่จำไว้โดยไม่ถาม AI อีก", async () => {
+    const answers = [first, second];
+    const s = setup({ content, read: async () => answers.shift()! });
+    const message = fromScript();
+    message.reply.mockRejectedValueOnce(new Error("เน็ตหลุด"));
+    await expect(s.processMessage(message)).rejects.toThrow("เน็ตหลุด");
+    await s.processMessage(message);
+    expect(s.readMail).toHaveBeenCalledTimes(2);
+    expect(titles(sent(message, 1))).toEqual(BOTH);
+  });
+  it("โควตาหมดกลางฉบับ รออ่านทั้งฉบับ แล้วได้ครบเมื่ออ่านใหม่", async () => {
+    const answers: (() => Promise<MailData>)[] = [
+      async () => first,
+      quota,
+      async () => first,
+      async () => second,
+    ];
+    const s = setup({ content, read: () => answers.shift()!() });
+    const message = fromScript();
+    await s.processMessage(message);
+    expect(await rows()).toMatchObject([{ mailId: ID, outcome: "waiting" }]);
+    s.original.value = message;
+    await s.readWaitingMails();
+    expect(titles(sent(message, 1))).toEqual(BOTH);
+    expect(await rows()).toHaveLength(2);
+  });
+  it("อ่านไม่ออกแม้รายการเดียว ไม่จำครึ่งเดียว และกดลองใหม่ได้", async () => {
+    const answers = [first, { ...second, amount: "9.99" }, first, second];
+    const s = setup({ content, read: async () => answers.shift()! });
+    const message = fromScript();
+    await s.processMessage(message);
+    expect(sent(message).content).toContain("รายการที่ 2 จาก 2");
+    expect(buttonIds(sent(message))).toEqual([`retry:900:f-${ID}`]);
+    expect(await rows()).toMatchObject([
+      { mailId: ID, outcome: "unreadable", amountSatang: null },
+    ]);
+    await s.processMessage(message, { attachmentId: `f-${ID}` });
+    expect(titles(sent(message, 1))).toEqual(BOTH);
+    expect(await rows()).toHaveLength(2);
+  });
+});
+
 describe("อ่านไม่ออก", () => {
   const WRONG = { ...mails.scbOut.answer, amount: "61.00" };
   it("บอกเหตุผลและมีปุ่มลองใหม่ กดแล้วอ่านใหม่ได้", async () => {

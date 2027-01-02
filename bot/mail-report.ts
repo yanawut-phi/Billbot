@@ -66,13 +66,13 @@ export async function sendMailReport(
     .join(" ถึง ");
   const description = [
     total > 0 &&
-      `อีเมลแจ้งรายการ ${total} ฉบับ ตรงกับสลิป ${matched.length} ไม่พบสลิป ${missing.length}`,
+      `อีเมลแจ้ง ${total} รายการ ตรงกับสลิป ${matched.length} ไม่พบสลิป ${missing.length}`,
     ...OTHERS.map(([outcome, label]) => {
       const count = others.filter((mail) => mail.outcome === outcome).length;
       return count > 0 && `${label} ${count} ฉบับ`;
     }),
     missing.length > 0 &&
-      `\nไม่พบสลิปของรายการเหล่านี้\n${fitLines(missing.map(missingLine), "ฉบับ")}`,
+      `\nไม่พบสลิปของรายการเหล่านี้\n${fitLines(missing.map(missingLine), "รายการ")}`,
   ]
     .filter(Boolean)
     .join("\n");

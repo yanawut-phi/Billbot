@@ -3,6 +3,7 @@ import { isDeepStrictEqual } from "node:util";
 import { explainAiError } from "../lib/gemini";
 import { interpretMail, type MailReading } from "../lib/mail/check";
 import { createMailReader, type MailData } from "../lib/mail/read";
+import { splitMail } from "../lib/mail/split";
 import * as mails from "../tests/mails";
 
 const apiKey = process.env.GEMINI_API_KEY;
@@ -14,7 +15,17 @@ const read = createMailReader({
   apiKey,
   model: process.env.SLIP_MODEL?.trim(),
 });
-const { OWNER, ...samples } = mails;
+const { OWNER, SCB_TWO, ...single } = mails;
+const samples = {
+  ...single,
+  // ฉบับที่มีหลายรายการ AI ได้อ่านทีละรายการเหมือนในบอท
+  ...Object.fromEntries(
+    splitMail(SCB_TWO.mail).map((mail, i) => [
+      `scbTwo รายการที่ ${i + 1}`,
+      { mail, answer: SCB_TWO.answers[i]! },
+    ]),
+  ),
+};
 /** หมวดเป็นดุลยพินิจของ AI จึงไม่เทียบ */
 const facts = (reading: MailReading) => ({ ...reading, category: undefined });
 
