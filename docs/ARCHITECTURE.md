@@ -165,7 +165,7 @@ flowchart TB
   sections --> budgets
   sections --> overview
   actions[app/actions] --> auth
-  scripts[scripts/export และ restore] --> backup[lib/backup]
+  scripts[scripts/export, restore และ test-restore] --> backup[lib/backup]
   backup --> client
   auth --> client
 ```
@@ -235,7 +235,7 @@ flowchart TB
 | `app/overview/` | ส่วนต่างๆ ของหน้าภาพรวม: แถบช่วงเวลา การ์ดตัวเลข งบ หมวดที่จ่าย และตารางสรุป |
 | `app/trend.tsx`, `app/period-picker.tsx` | กราฟหลักและตัวเลือกช่วงเวลา (ทำงานในเบราว์เซอร์) |
 | `app/graphics.tsx`, `app/icons.tsx` | วงกลมหมวดหมู่ เส้นแนวโน้ม ไอคอน และสีของหมวด |
-| `scripts/` | สร้างตาราง สำรองและกู้ข้อมูล ลองอ่านสลิป และเว็บตัวอย่าง |
+| `scripts/` | สร้างตาราง สำรอง กู้ และซ้อมกู้ข้อมูล ลองอ่านสลิป และเว็บตัวอย่าง |
 
 ### กฎการพึ่งพา
 

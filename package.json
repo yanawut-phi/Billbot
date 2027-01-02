@@ -15,6 +15,7 @@
     "db:migrate": "tsx --env-file-if-exists=.env scripts/migrate.ts",
     "export": "tsx --env-file-if-exists=.env scripts/export.ts",
     "restore": "tsx --env-file-if-exists=.env scripts/restore.ts",
+    "restore:test": "tsx scripts/test-restore.ts",
     "slip:test": "tsx --env-file-if-exists=.env scripts/read-slip.ts",
     "mail:test": "tsx --env-file-if-exists=.env scripts/read-mail.ts",
     "demo": "tsx scripts/demo.ts",

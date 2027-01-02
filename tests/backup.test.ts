@@ -1,8 +1,14 @@
+import { execFile } from "node:child_process";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { createServer } from "node:net";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
 import { getTableName, is, sql } from "drizzle-orm";
 import { PgTable } from "drizzle-orm/pg-core";
-import { beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import {
   BACKUP_TABLES,
+  changedTables,
   parseBackup,
   readBackup,
   restoreBackup,
@@ -11,6 +17,7 @@ import {
 import { setBudget } from "../lib/budgets";
 import type { Db } from "../lib/db/client";
 import * as schema from "../lib/db/schema";
+import { formatBaht } from "../lib/money";
 import { loadOverview } from "../lib/overview";
 import { saveRecurring } from "../lib/recurring";
 import { watchMail } from "../lib/mail/store";
@@ -241,5 +248,120 @@ describe("ไฟล์ที่ใช้ไม่ได้", () => {
     expect(parseBackup(JSON.stringify(backup))).not.toBeNull();
     spoil(backup);
     expect(parseBackup(JSON.stringify(backup))).toBeNull();
+  });
+});
+
+describe("หาตารางที่ไม่ตรงกับไฟล์", () => {
+  it("ลำดับแถวและลำดับช่องไม่นับ", async () => {
+    await fill(source);
+    const backup = await readBackup(source);
+    const shuffled = {
+      ...backup,
+      transactions: backup.transactions
+        .map((tx) => Object.fromEntries(Object.entries(tx).reverse()))
+        .reverse(),
+    } as unknown as Backup;
+    expect(changedTables(backup, shuffled)).toEqual([]);
+  });
+  it.each<[string, keyof typeof BACKUP_TABLES, (b: Backup) => unknown]>([
+    ["ยอดเปลี่ยน", "transactions", (b) => b.transactions[0]!.amountSatang++],
+    ["แถวหาย", "processedAttachments", (b) => b.processedAttachments.pop()],
+    ["ค่าหาย", "bankMails", (b) => (b.bankMails[0]!.bank = null)],
+    [
+      "แถวเกินที่ซ้ำกับของเดิม",
+      "budgets",
+      (b) => b.budgets.push(b.budgets[0]!),
+    ],
+  ])("%s", async (_, table, spoil) => {
+    await fill(source);
+    const changed = await readBackup(source);
+    spoil(changed);
+    expect(changedTables(await readBackup(source), changed)).toEqual([table]);
+  });
+});
+
+describe("คำสั่งในหน้าต่าง", () => {
+  let folder: string;
+  beforeAll(async () => {
+    folder = await mkdtemp(join(tmpdir(), "backup-"));
+    await mkdir(join(folder, "backups"));
+  });
+  afterAll(() => rm(folder, { recursive: true }));
+
+  /** รันไฟล์จริงแบบเดียวกับ npm run แต่จากโฟลเดอร์ชั่วคราว */
+  const run = (script: string, args: string[] = [], databaseUrl = "") =>
+    new Promise<{ code: number; out: string }>((done) => {
+      execFile(
+        process.execPath,
+        ["--import", import.meta.resolve("tsx"), resolve(script), ...args],
+        { cwd: folder, env: { ...process.env, DATABASE_URL: databaseUrl } },
+        (error, stdout, stderr) =>
+          done({ code: Number(error?.code ?? 0), out: stdout + stderr }),
+      );
+    });
+  const save = (name: string, text: string) =>
+    writeFile(join(folder, "backups", name), text);
+
+  it("ซ้อมกู้คืนบอกจำนวนและยอด โดยไม่ต่อฐานข้อมูลจริงเลย", async () => {
+    await fill(source);
+    await save("slips-2027-01-04.json", await file(source));
+    let connections = 0;
+    const real = createServer((socket) => {
+      connections++;
+      socket.destroy();
+    });
+    await new Promise<void>((ready) => real.listen(0, "127.0.0.1", ready));
+    const { port } = real.address() as { port: number };
+    const { code, out } = await run(
+      "scripts/test-restore.ts",
+      ["backups/slips-2027-01-04.json"],
+      `postgresql://u:p@127.0.0.1:${port}/db`,
+    );
+    real.close();
+    expect(out).toContain("กู้คืนได้ครบ ข้อมูลตรงกับในไฟล์ทุกตาราง");
+    expect(out).toContain("รายการ 2 (30 ธันวาคม 2569 ถึง 30 ธันวาคม 2569)");
+    expect(out).toContain(
+      "รูปที่อ่านแล้ว 2, งบ 1, รายการประจำ 1, อีเมลธนาคาร 1",
+    );
+    const { ready, saved } = await loadOverview(source, "2026-12-30");
+    expect(ready).not.toBe(0);
+    expect(out).toContain(`คงเหลือ ${formatBaht(ready)}`);
+    expect(out).toContain(`เงินออม ${formatBaht(saved)}`);
+    expect(code).toBe(0);
+    expect(connections).toBe(0);
+  });
+  it("ไม่บอกชื่อไฟล์ ใช้ไฟล์ที่สำรองล่าสุด", async () => {
+    const empty = JSON.stringify(EMPTY);
+    await save("slips-2027-02-01-0900.json", empty);
+    await save("slips-2027-02-08.json", empty);
+    // เพิ่งแก้ไขล่าสุดแต่สำรองไว้ก่อน
+    await save("slips-2026-12-31-0900.json", "พัง");
+    await save("slips-2027-03-01-0900.csv", "ไม่ใช่ไฟล์กู้คืน");
+    await save("อย่างอื่น.json", "พัง");
+    const { code, out } = await run("scripts/test-restore.ts");
+    expect(out).toContain("slips-2027-02-08.json");
+    expect(out).toContain("ไฟล์นี้ไม่มีรายการเลย");
+    expect(code).toBe(0);
+  });
+  it.each(["scripts/test-restore.ts", "scripts/restore.ts"])(
+    "%s ไฟล์ใช้ไม่ได้ บอกเหตุผลและไม่เปลี่ยนอะไร",
+    async (script) => {
+      await save("broken.json", "{");
+      const [broken, missing] = await Promise.all([
+        run(script, ["backups/broken.json"]),
+        run(script, ["backups/ไม่มี.json"]),
+      ]);
+      expect(broken.out).toContain("ไฟล์นี้เสียหรือไม่ใช่ไฟล์สำรอง");
+      expect(missing.out).toContain("เปิดไฟล์ backups/ไม่มี.json ไม่ได้");
+      for (const { code, out } of [broken, missing]) {
+        expect(out).toContain("ยังไม่ได้เปลี่ยนอะไรในฐานข้อมูล");
+        expect(code).toBe(1);
+      }
+    },
+  );
+  it("กู้คืนจริงต้องระบุไฟล์เองเสมอ", async () => {
+    const { code, out } = await run("scripts/restore.ts");
+    expect(out).toContain("วิธีใช้: npm run restore");
+    expect(code).toBe(1);
   });
 });

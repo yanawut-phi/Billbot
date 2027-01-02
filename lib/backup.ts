@@ -147,6 +147,17 @@ export function parseBackup(file: string): Backup | null {
   }
 }
 
+/** ตารางที่ข้อมูลสองชุดต่างกัน ไม่สนลำดับแถวและลำดับช่อง */
+export function changedTables(a: Backup, b: Backup): (keyof Rows)[] {
+  const contentOf = (rows: object[]) =>
+    JSON.stringify(
+      rows.map((row) => JSON.stringify(Object.entries(row).sort())).sort(),
+    );
+  return (Object.keys(BACKUP_TABLES) as (keyof Rows)[]).filter(
+    (name) => contentOf(a[name]) !== contentOf(b[name]),
+  );
+}
+
 /** Postgres รับค่าได้ไม่เกิน 65,535 ค่าต่อคำสั่ง */
 const ROWS_PER_INSERT = 1000;
 
