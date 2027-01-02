@@ -60,3 +60,9 @@ export function describeError(error: unknown): string {
     .filter((line) => /^\s+at /.test(line));
   return [...lines, ...frames.slice(0, 8)].join("\n");
 }
+
+/** ใช้กับ catch ของตารางที่เพิ่มทีหลัง บอทอาจขึ้นรุ่นใหม่ก่อนรัน db:migrate */
+export function noTable(error: unknown): [] {
+  if (isTableMissing(error)) return [];
+  throw error;
+}

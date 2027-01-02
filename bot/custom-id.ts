@@ -18,6 +18,9 @@ const PREFIX = {
 } as const;
 type TxAction = keyof typeof PREFIX;
 
+/** เจ้าของเห็นแล้วว่าอาจซ้ำ กดแล้วบันทึกโดยไม่ถามอีก */
+const APART = "-apart";
+
 export const customId = {
   edit: (txId: string) => `${PREFIX.edit}:${txId}`,
   delete: (txId: string) => `${PREFIX.delete}:${txId}`,
@@ -30,21 +33,27 @@ export const customId = {
   /** ระบุรูปด้วย เพราะหนึ่งข้อความมีได้หลายรูป และควรลองใหม่เฉพาะรูปที่พลาด */
   retry: (messageId: string, attachmentId: string) =>
     `retry:${messageId}:${attachmentId}`,
-  /** อ่านรูปเดิมอีกครั้งแล้วบันทึก แม้จะคล้ายรายการที่บันทึกจากอีเมล */
+  /** อ่านรูปเดิมอีกครั้งแล้วบันทึก แม้จะคล้ายรายการที่บันทึกไว้แล้ว */
   apart: (messageId: string, attachmentId: string) =>
     `apart:${messageId}:${attachmentId}`,
   /** หมวดคือที่ AI เลือก ใส่ไว้ในปุ่มเพราะฐานข้อมูลไม่เก็บ */
-  saveMail: (mailId: string, category: Category | null) =>
-    `mail:${mailId}${category ? `:${category}` : ""}`,
+  saveMail: (mailId: string, category: Category | null, apart = false) =>
+    `mail${apart ? APART : ""}:${mailId}${category ? `:${category}` : ""}`,
   /** บันทึกรายการประจำของเดือนนั้น เช่น "2026-12" */
-  recurring: (id: string, month: string) => `recurring:${id}:${month}`,
+  recurring: (id: string, month: string, apart = false) =>
+    `recurring${apart ? APART : ""}:${id}:${month}`,
 };
 
 export type Action =
   | { kind: TxAction; txId: string }
   | { kind: "setType"; type: TxType; txId: string }
-  | { kind: "recurring"; id: string; month: string }
-  | { kind: "saveMail"; mailId: string; category: Category | null }
+  | { kind: "recurring"; id: string; month: string; apart?: boolean }
+  | {
+      kind: "saveMail";
+      mailId: string;
+      category: Category | null;
+      apart?: boolean;
+    }
   /** ปุ่มจากบอทรุ่นแรกไม่มี attachmentId หมายถึงลองใหม่ทุกรูปในข้อความ */
   | {
       kind: "retry";
@@ -63,15 +72,17 @@ export function parseCustomId(raw: string): Action | null {
     return detail
       ? { kind: "retry", messageId: id, attachmentId: detail, apart: true }
       : null;
-  if (prefix === "mail")
+  const apart = prefix.endsWith(APART) && { apart: true };
+  if (prefix === "mail" || prefix === `mail${APART}`)
     return {
       kind: "saveMail",
       mailId: id,
       category: detail && isSlipCategory(detail) ? detail : null,
+      ...apart,
     };
-  if (prefix === "recurring")
+  if (prefix === "recurring" || prefix === `recurring${APART}`)
     return detail && isPeriodKey(detail) && unitOf(detail) === "month"
-      ? { kind: "recurring", id, month: detail }
+      ? { kind: "recurring", id, month: detail, ...apart }
       : null;
   if (prefix.startsWith("type-")) {
     const type = prefix.slice("type-".length);

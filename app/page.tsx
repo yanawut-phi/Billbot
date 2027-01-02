@@ -10,6 +10,7 @@ import {
   type PeriodUnit,
 } from "../lib/periods";
 import { requireSession } from "../lib/session";
+import { silentSince } from "../lib/state";
 import { LIST_LIMIT, listTransactions } from "../lib/transactions";
 import { Breakdown } from "./overview/breakdown";
 import { Budgets } from "./overview/budgets";
@@ -42,11 +43,13 @@ export default async function Dashboard({
       : today.slice(0, 7);
   const unit = unitOf(period);
   const db = getDb();
-  const [o, items, budgets] = await Promise.all([
+  const [o, items, budgets, silent] = await Promise.all([
     loadOverview(db, period, today),
     listTransactions(db, { period }, RECENT[unit]),
     // งบเป็นรายเดือน จึงไม่มีในหน้ารายปี
     unit === "year" ? [] : loadBudgets(db, period),
+    // เป็นแค่คำเตือนเสริม อ่านไม่ได้ต้องไม่ทำให้ไม่เห็นยอด
+    silentSince(db, today).catch(() => null),
   ]);
   const listHref = `/transactions?period=${period}`;
   const chartOf = unit === "day" ? period.slice(0, 7) : period;
@@ -56,6 +59,13 @@ export default async function Dashboard({
       <Header current="overview" />
       <main>
         <PeriodBar period={period} unit={unit} today={today} first={o.first} />
+        {silent && (
+          <p className="notice">
+            บอทไม่ได้ส่งสรุปมาเกินสองวันแล้ว (ล่าสุดคือของวันที่{" "}
+            {formatPeriod(silent)}) รายการใหม่จึงอาจยังไม่เข้ามา เช็กว่าบอทใน
+            Railway ยังทำงานอยู่
+          </p>
+        )}
         <Cards
           period={period}
           unit={unit}

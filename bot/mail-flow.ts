@@ -13,7 +13,8 @@ import type { MailReading, MailTransaction } from "../lib/mail/check";
 import { parseMailFile } from "../lib/mail/file";
 import type { MailReader } from "../lib/mail/read";
 import { hasAmount } from "../lib/mail/match";
-import { linkRecorded, planMails, type MailPlan } from "../lib/mail/record";
+import { planMails, type MailPlan } from "../lib/mail/plan";
+import { linkRecorded } from "../lib/mail/record";
 import { interpretMails, type MailReadings } from "../lib/mail/split";
 import {
   getMails,

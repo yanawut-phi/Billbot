@@ -1,6 +1,6 @@
 import { sql } from "drizzle-orm";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { sendRecurringReminders } from "../bot/recurring";
+import { sendRecurringReminders } from "../bot/recurring-reminder";
 import type { Category, TxType } from "../lib/categories";
 import type { Db } from "../lib/db/client";
 import { listRecurring, saveRecurring } from "../lib/recurring";
@@ -15,6 +15,7 @@ beforeEach(() => clearDb(db));
 
 const at = (time: string) =>
   new Date(`${time.length > 10 ? time : `${time}T12:00`}:00+07:00`);
+const mailUrl = (id: string) => `https://discord.test/${id}`;
 const BILL = "บิลและค่าบริการ";
 const SALARY = "เงินเดือนและรายได้";
 
@@ -48,7 +49,7 @@ const pay = (
 /** เปิดบอทวันนั้น คืนข้อความเตือนที่ส่ง */
 async function remind(day: string, db_ = db) {
   const send = vi.fn(async (_: any) => {});
-  await sendRecurringReminders(db_, send, at(day));
+  await sendRecurringReminders(db_, send, mailUrl, at(day));
   return send.mock.calls.map(([body]) => {
     const { title, description } = body.embeds[0].toJSON();
     return {
@@ -197,7 +198,7 @@ describe("เตือนรายการประจำที่ยังไ�
       .mockResolvedValueOnce({})
       .mockRejectedValue(new Error("ECONNRESET"));
     await expect(
-      sendRecurringReminders(db, send, at("2026-12-07")),
+      sendRecurringReminders(db, send, mailUrl, at("2026-12-07")),
     ).rejects.toThrow("ECONNRESET");
     const reminders = await remind("2026-12-07");
     expect(reminders).toHaveLength(1);

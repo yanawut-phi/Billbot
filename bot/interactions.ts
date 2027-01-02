@@ -1,4 +1,5 @@
 import {
+  messageLink,
   MessageFlags,
   type AttachmentBuilder,
   type ButtonInteraction,
@@ -23,11 +24,13 @@ import { saveEdit } from "./edit";
 import { saveFromMail } from "./mail-save";
 import { createManualCommands } from "./manual";
 import type { SerialQueue } from "./queue";
-import { createRecurringCommand, recordRecurring } from "./recurring";
+import { createRecurringCommand } from "./recurring";
+import { recordRecurring } from "./recurring-reminder";
 import { createRetry } from "./retry";
 import { createSlipCommand } from "./slip-command";
 import type { Reply } from "./messages";
 import type { SlipFlow } from "./slip-flow";
+import { keepQuestion } from "./slip-question";
 import { confirmDelete, editModal, GONE, txMessage } from "./ui";
 
 export type InteractionDeps = {
@@ -93,6 +96,10 @@ export function createInteractions(deps: InteractionDeps, flow: SlipFlow) {
     else await manualCommand(interaction);
   }
 
+  /** ปุ่มของรายการอาจอยู่ใต้คำถามว่าสลิปซ้ำไหม */
+  const show = (interaction: ButtonInteraction, body: Reply) =>
+    interaction.editReply(keepQuestion(interaction.message, body));
+
   async function onButton(interaction: ButtonInteraction): Promise<void> {
     const action = parseCustomId(interaction.customId);
     switch (action?.kind) {
@@ -105,18 +112,28 @@ export function createInteractions(deps: InteractionDeps, flow: SlipFlow) {
           action,
         );
       case "recurring":
-        return recordRecurring(db, interaction, action);
+        return recordRecurring(
+          {
+            db,
+            queue,
+            mailUrl: (id) =>
+              messageLink(config.channelId, id, interaction.guildId!),
+          },
+          interaction,
+          action,
+        );
       case "edit": {
         // หน้าต่างแก้ไขต้องเปิดภายใน 3 วินาที จึง defer ก่อนไม่ได้
         const tx = await getTransaction(db, action.txId);
         if (tx) await interaction.showModal(editModal(tx));
-        else await interaction.update(GONE);
+        else await interaction.update(keepQuestion(interaction.message, GONE));
         return;
       }
       case "delete": {
         await interaction.deferUpdate();
         const tx = await getTransaction(db, action.txId);
-        await interaction.editReply(
+        await show(
+          interaction,
           tx ? { components: confirmDelete(tx.id) } : GONE,
         );
         return;
@@ -124,12 +141,12 @@ export function createInteractions(deps: InteractionDeps, flow: SlipFlow) {
       case "confirmDelete":
         await interaction.deferUpdate();
         await deleteTransaction(db, action.txId);
-        await interaction.editReply({ ...GONE, content: "ลบรายการแล้ว" });
+        await show(interaction, { ...GONE, content: "ลบรายการแล้ว" });
         return;
       case "cancelDelete": {
         await interaction.deferUpdate();
         const tx = await getTransaction(db, action.txId);
-        await interaction.editReply(tx ? txMessage(tx) : GONE);
+        await show(interaction, tx ? txMessage(tx) : GONE);
         return;
       }
       case "setType": {
@@ -141,7 +158,7 @@ export function createInteractions(deps: InteractionDeps, flow: SlipFlow) {
             ? { type, category: SAVINGS }
             : reconcile({ type, category: current.category }, current),
         );
-        await interaction.editReply(tx ? txMessage(tx) : GONE);
+        await show(interaction, tx ? txMessage(tx) : GONE);
         return;
       }
       case "deposit":
@@ -152,9 +169,7 @@ export function createInteractions(deps: InteractionDeps, flow: SlipFlow) {
           category: action.kind === "deposit" ? SAVINGS : WITHDRAWAL,
         });
         // ข้อความเก่าของรายการจากอีเมลยังมีปุ่มนี้ กดพลาดแล้วต้องกดกลับได้
-        await interaction.editReply(
-          tx ? txMessage(tx, undefined, false) : GONE,
-        );
+        await show(interaction, tx ? txMessage(tx, undefined, false) : GONE);
         return;
       }
       default:

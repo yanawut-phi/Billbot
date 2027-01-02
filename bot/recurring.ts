@@ -1,37 +1,23 @@
 import {
-  ButtonStyle,
   EmbedBuilder,
   MessageFlags,
   SlashCommandBuilder,
-  type ActionRowBuilder,
-  type ButtonBuilder,
-  type ButtonInteraction,
   type ChatInputCommandInteraction,
 } from "discord.js";
 import { isSlipCategory, SLIP_CATEGORIES, TYPE_LABEL } from "../lib/categories";
-import { dayKey } from "../lib/dates";
 import type { Db } from "../lib/db/client";
 import type { Recurring } from "../lib/db/schema";
 import { formatBaht, isZeroBaht, parseBaht } from "../lib/money";
-import { formatPeriod, periodRange } from "../lib/periods";
 import {
-  dueDay,
-  dueRounds,
-  getRecurring,
   listRecurring,
-  markHandled,
   recurringType,
   removeRecurring,
   saveRecurring,
-  type DueRound,
 } from "../lib/recurring";
 import { arabicDigits, cleanText } from "../lib/text";
-import { saveManual } from "../lib/transactions";
-import { customId } from "./custom-id";
-import { txLine } from "./tx-line";
-import { button, fitLines, plain, row, txMessage } from "./ui";
+import { fitLines, plain } from "./ui";
 
-const COLOR = 0x7c6cf0;
+export const COLOR = 0x7c6cf0;
 const NAME_MAX = 50;
 
 export const recurringCommandDefinition = new SlashCommandBuilder()
@@ -148,82 +134,4 @@ export function createRecurringCommand(db: Db, hasSummaryRoom: boolean) {
           },
     );
   };
-}
-
-/** กดบันทึกจากข้อความเตือน กดซ้ำได้รายการเดิม */
-export async function recordRecurring(
-  db: Db,
-  interaction: ButtonInteraction,
-  { id, month }: { id: string; month: string },
-): Promise<void> {
-  await interaction.deferUpdate();
-  const item = await getRecurring(db, id);
-  if (!item) {
-    await interaction.editReply({
-      content:
-        "รายการประจำนี้ถูกยกเลิกไปแล้ว จึงไม่ได้บันทึก ถ้าจ่ายแล้วใช้ `/expense` แทน",
-      embeds: [],
-      components: [],
-    });
-    return;
-  }
-  // เลื่อนวันครบกำหนดหลังส่งคำเตือนได้ ปุ่มเดิมต้องไม่ลงวันที่ยังมาไม่ถึง
-  const due = dueDay(month, item.day);
-  const today = dayKey(interaction.createdAt);
-  const tx = await saveManual(db, `recurring:${id}:${month}`, {
-    type: recurringType(item),
-    category: item.category,
-    amountSatang: item.amountSatang,
-    occurredAt: periodRange(due < today ? due : today).from,
-    note: item.name,
-  });
-  await interaction.editReply(txMessage(tx));
-}
-
-function reminder({ item, month, due, similar }: DueRound) {
-  const amount = `${formatBaht(item.amountSatang)} บาท`;
-  return {
-    embeds: [
-      new EmbedBuilder()
-        .setColor(COLOR)
-        .setTitle(`ยังไม่เห็นรายการประจำ: ${plain(item.name)}`)
-        .setDescription(
-          [
-            `${TYPE_LABEL[recurringType(item)]} ${amount} (${item.category}) ครบกำหนด ${formatPeriod(due)}`,
-            "ถ้ามีสลิป ส่งในห้องสลิปได้เลย กดปุ่มนี้เฉพาะรายการที่ไม่มีสลิป ไม่อย่างนั้นจะนับซ้ำ",
-            ...(similar.length
-              ? [
-                  "",
-                  "ยอดใกล้กันที่บันทึกไว้แล้ว ถ้าเป็นรายการนี้ แก้หมวดหรือประเภทแทนการกดปุ่ม",
-                  ...similar.map((tx) => `• ${txLine(tx)}`),
-                ]
-              : []),
-          ].join("\n"),
-        ),
-    ],
-    components: [
-      row(
-        button(
-          customId.recurring(item.id, month),
-          `บันทึก ${amount}`,
-          ButtonStyle.Primary,
-        ),
-      ),
-    ],
-  };
-}
-
-/** เตือนรายการประจำที่เลยวันครบกำหนดแล้วยังไม่มีในระบบ จำหลังส่งสำเร็จ ถ้าส่งไม่ได้รอบหน้าจึงส่งใหม่ */
-export async function sendRecurringReminders(
-  db: Db,
-  send: (body: {
-    embeds: EmbedBuilder[];
-    components: ActionRowBuilder<ButtonBuilder>[];
-  }) => Promise<unknown>,
-  now = new Date(),
-): Promise<void> {
-  for (const round of await dueRounds(db, now)) {
-    if (!round.paid) await send(reminder(round));
-    await markHandled(db, round);
-  }
 }

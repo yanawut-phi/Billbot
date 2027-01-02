@@ -1,4 +1,5 @@
 import {
+  messageLink,
   OverwriteType,
   PermissionFlagsBits,
   type Client,
@@ -50,6 +51,10 @@ export function createRooms(
     config.summaryChannelId
       ? room(config.summaryChannelId, "DISCORD_SUMMARY_CHANNEL_ID")
       : slipChannel();
+
+  /** ลิงก์ไปที่ข้อความในห้องสลิป */
+  const slipMessageUrl = (messageId: string) =>
+    messageLink(config.channelId, messageId, config.guildId);
 
   const canView = (channel: GuildTextBasedChannel, role: Role) =>
     !!channel.permissionsFor(role)?.has(PermissionFlagsBits.ViewChannel);
@@ -132,6 +137,7 @@ export function createRooms(
 
   return {
     slipChannel,
+    slipMessageUrl,
     summaryChannel,
     checkPermissions,
     canAttach,

@@ -11,6 +11,7 @@ import {
 import type { SlipImage, SlipReader } from "../lib/slips/read";
 import type { Config } from "./config";
 import { downloadFile, DownloadError, replyTo, type Reply } from "./messages";
+import { question } from "./slip-question";
 import { apartRow, retryRow, txMessage } from "./ui";
 
 export type SlipFlowDeps = {
@@ -89,16 +90,13 @@ export function createSlipFlow(deps: SlipFlowDeps) {
         );
       case "duplicate":
         return txMessage(result.tx, "สลิปนี้บันทึกไว้แล้ว ไม่ได้บันทึกซ้ำ");
-      case "from_mail": {
-        const body = txMessage(
-          result.tx,
-          [
-            "อาจเป็นรายการเดียวกับที่บันทึกจากอีเมลไว้แล้ว จึงยังไม่ได้บันทึกสลิปนี้",
-            apart
-              ? 'ถ้าเป็นคนละรายการ กด "บันทึกแยก"'
-              : "ถ้าเป็นคนละรายการ ส่งรูปนี้ในห้องโดยไม่ใช้ /slip แล้วกดปุ่มที่ขึ้นมา",
-          ].join("\n"),
-        );
+      case "from_mail":
+      case "from_manual": {
+        const source =
+          result.kind === "from_mail"
+            ? "ที่บันทึกจากอีเมลไว้แล้ว"
+            : "ที่พิมพ์เองหรือกดจากคำเตือนรายการประจำไว้แล้ว";
+        const body = txMessage(result.tx, question(source, !!apart));
         if (apart) body.components.push(apart);
         return body;
       }

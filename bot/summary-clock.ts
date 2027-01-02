@@ -6,7 +6,7 @@ import { Retrier } from "./inbox";
 import { sendSilenceWarning } from "./mail-alive";
 import { reportDay, sendMailReport } from "./mail-report";
 import type { SerialQueue } from "./queue";
-import { sendRecurringReminders } from "./recurring";
+import { sendRecurringReminders } from "./recurring-reminder";
 import { TO_POST, type Rooms } from "./rooms";
 import { sendSummaries } from "./summary";
 import { sendWeeklyBackup } from "./weekly-backup";
@@ -74,7 +74,10 @@ export function createSummaryClock({
                 },
               }),
           ],
-          ["คำเตือนรายการประจำ", () => sendRecurringReminders(db, send)],
+          [
+            "คำเตือนรายการประจำ",
+            () => sendRecurringReminders(db, send, rooms.slipMessageUrl),
+          ],
           ["รายงานเทียบอีเมล", () => sendMailReport(db, send)],
         ];
         if (expectsMail)

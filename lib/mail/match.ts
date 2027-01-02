@@ -1,4 +1,15 @@
-import { and, asc, between, eq, gte, inArray, lt, ne } from "drizzle-orm";
+import {
+  and,
+  asc,
+  between,
+  eq,
+  getTableColumns,
+  gte,
+  inArray,
+  isNull,
+  lt,
+  ne,
+} from "drizzle-orm";
 import type { TxType } from "../categories";
 import { dayKey } from "../dates";
 import type { Db } from "../db/client";
@@ -8,7 +19,7 @@ import {
   type BankMailRow,
   type Transaction,
 } from "../db/schema";
-import { isTableMissing } from "../errors";
+import { noTable } from "../errors";
 import { periodRange } from "../periods";
 import { isFromMail, isManual } from "../transactions";
 import { knownBank } from "./banks";
@@ -26,12 +37,6 @@ type Comparable = Pick<
   "type" | "amountSatang" | "senderBank" | "receiverBank" | "dedupeKey"
 >;
 
-/** บอทอาจขึ้นรุ่นใหม่ก่อนรัน db:migrate */
-function noTable(error: unknown): [] {
-  if (isTableMissing(error)) return [];
-  throw error;
-}
-
 /** นาฬิกาของธนาคารสองแห่งและเวลาบนสลิปต่างกันได้เล็กน้อย */
 export const TOLERANCE_MS = 2 * 60_000;
 
@@ -46,6 +51,10 @@ const SIDES: Record<TxType, readonly MailTx["direction"][]> = {
 type Timed = { occurredAt: Date };
 export const gap = (a: Timed, b: Timed) =>
   Math.abs(a.occurredAt.getTime() - b.occurredAt.getTime());
+export const nearest = <T extends Timed>(
+  to: Timed,
+  options: T[],
+): T | undefined => options.toSorted((a, b) => gap(to, a) - gap(to, b))[0];
 
 /** รายการหนึ่งเป็นคู่ของอีเมลขาออกและขาเข้าได้อย่างละฉบับ */
 export const sideOf = (
@@ -144,21 +153,25 @@ export async function findFromMail(
       ? { tx, occurredAt: mail.occurredAt }
       : [],
   );
-  return options.sort((a, b) => gap(slip, a) - gap(slip, b))[0]?.tx;
+  return nearest(slip, options)?.tx;
 }
 
-/** อีเมลของสลิปใบนี้ที่แจ้งไว้แล้วแต่ยังไม่ได้กดบันทึก ขาออกและขาเข้าได้อย่างละฉบับ */
+/**
+ * อีเมลของสลิปใบนี้ที่ยังไม่มีรายการ ขาออกและขาเข้าได้อย่างละฉบับ
+ * รวมฉบับที่รายการถูกลบไปแล้ว ไม่อย่างนั้นส่งสลิปใหม่แล้วจะไม่รู้ว่าเงินออกจากบัญชีไหน
+ */
 export async function findWatched(
   db: Db,
   slip: Comparable & Timed,
 ): Promise<MailTx[]> {
   const at = slip.occurredAt.getTime();
   const rows: BankMailRow[] = await db
-    .select()
+    .select(getTableColumns(bankMails))
     .from(bankMails)
+    .leftJoin(transactions, eq(transactions.id, bankMails.transactionId))
     .where(
       and(
-        eq(bankMails.outcome, "watched"),
+        isNull(transactions.id),
         eq(bankMails.amountSatang, slip.amountSatang),
         eq(bankMails.timeGuessed, false),
         between(

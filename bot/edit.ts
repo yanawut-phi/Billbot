@@ -6,6 +6,8 @@ import type { Db } from "../lib/db/client";
 import { parseBaht } from "../lib/money";
 import { cleanText } from "../lib/text";
 import { isFromMail, NOTE_MAX, reviseTransaction } from "../lib/transactions";
+import type { Reply } from "./messages";
+import { keepQuestion } from "./slip-question";
 import { GONE, plain, txMessage } from "./ui";
 
 /** กดบันทึกในหน้าต่างแก้ไข ถ้าค่าไหนใช้ไม่ได้จะบอกเหตุผลโดยไม่แก้อะไร */
@@ -59,8 +61,10 @@ export async function saveEdit(
       guessed,
     };
   });
-  if (!tx) return void (await interaction.editReply(GONE));
-  await interaction.editReply(
+  const show = (body: Reply) =>
+    interaction.editReply(keepQuestion(interaction.message, body));
+  if (!tx) return void (await show(GONE));
+  await show(
     txMessage(
       tx,
       learned

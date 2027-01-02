@@ -66,7 +66,7 @@ flowchart TB
   clock --> chart
   summary --> overview
   summary --> state[lib/state]
-  clock --> recur[bot/recurring]
+  clock --> remind[bot/recurring-reminder]
   clock --> mailreport[bot/mail-report]
   mailreport --> ui
   mailreport --> match[lib/mail/match]
@@ -74,10 +74,15 @@ flowchart TB
   match --> tx
   match --> banks[lib/mail/banks]
   match --> client
-  inter --> recur
+  inter --> recur[bot/recurring]
+  inter --> remind
   recur --> ui
   recur --> recurring[lib/recurring]
-  recurring --> tx
+  remind --> ui
+  remind --> rounds[lib/recurring-rounds]
+  rounds --> recurring
+  rounds --> match
+  rounds --> tx
   bot --> budget[bot/budget]
   summary --> budget
   summary --> chart[bot/chart]
@@ -98,20 +103,30 @@ flowchart TB
   mailflow --> split[lib/mail/split]
   split --> check[lib/mail/check]
   store --> split
+  mailflow --> plan[lib/mail/plan]
   mailflow --> record[lib/mail/record]
   inter --> mailsave[bot/mail-save]
   inter --> retry[bot/retry]
   retry --> flow
+  flow --> question[bot/slip-question]
+  inter --> question
   mailsave --> record
   mailsave --> mailmsg
-  record --> match
-  record --> accounts
-  record --> memory
-  record --> tx
+  record --> plan
+  plan --> match
+  plan --> accounts
+  plan --> memory
+  plan --> tx
+  plan --> rounds
   ingest --> match
   ingest --> record
+  ingest --> similar[lib/similar]
+  manual --> similar
+  similar --> rounds
+  similar --> match
   mailmsg --> txline[bot/tx-line]
-  recur --> txline
+  mailmsg --> plan
+  remind --> txline
   mailreport --> accounts
   mailmsg --> accounts
   mailmsg --> ui
@@ -183,17 +198,19 @@ flowchart TB
 | `bot/interactions.ts` | ตรวจว่าเป็นเจ้าของ แจกคำสั่งไปให้ไฟล์ของแต่ละคำสั่ง และทำงานตามปุ่มของรายการ |
 | `bot/slip-command.ts` | คำสั่ง `/slip` |
 | `bot/edit.ts` | ตรวจและบันทึกค่าจากหน้าต่างแก้ไข |
-| `bot/manual.ts` | `/income` และ `/expense` บันทึกเงินที่ไม่มีสลิปและเงินที่มีอยู่เดิม |
+| `bot/manual.ts` | `/income` และ `/expense` บันทึกเงินที่ไม่มีสลิปและเงินที่มีอยู่เดิม และบอกถ้ามีรายการคล้ายกันอยู่แล้ว |
 | `bot/chart.ts` | วาดกราฟแท่งเป็น PNG ให้ข้อความสรุป |
 | `bot/budget.ts` | คำสั่ง `/budget` และข้อความเตือนงบ |
-| `bot/recurring.ts` | คำสั่ง `/recurring` ข้อความเตือน และปุ่มบันทึกจากข้อความเตือน |
+| `bot/recurring.ts` | คำสั่ง `/recurring` |
+| `bot/recurring-reminder.ts` | ข้อความเตือนรายการประจำ และปุ่มบันทึก ซึ่งถามก่อนถ้าอาจบันทึกไว้แล้ว |
 | `bot/mail-report.ts` | รายงานหลังแปดโมงเช้าว่ารายการไหนในอีเมลยังไม่ได้บันทึก ไม่ส่งอะไรจนกว่าจะมีอีเมลในระบบ |
 | `bot/mail-source.ts` | ตัดสินว่าข้อความไหนมาจากสคริปต์ รับเฉพาะ webhook ที่ตั้งไว้ในห้องสลิป และเตือนใน log เมื่อ id ไม่ตรง |
 | `bot/mail-flow.ts` | จากไฟล์อีเมลในห้องสลิปจนได้คำตอบ จำผลลง `bank_mails` และอ่านฉบับที่ค้าง ไม่แก้รายการเงิน |
 | `bot/mail-message.ts` | ข้อความบอกว่าอ่านอะไรได้จากอีเมล และปุ่มบันทึกของรายการที่ยังไม่มีในระบบ |
-| `bot/mail-save.ts` | ปุ่มบันทึกใต้อีเมล |
+| `bot/mail-save.ts` | ปุ่มบันทึกใต้อีเมล ถามก่อนถ้าอาจบันทึกไว้แล้ว |
 | `bot/retry.ts` | ปุ่มอ่านใหม่ใต้สลิปและอีเมล และปุ่มบันทึกแยก |
-| `bot/tx-line.ts` | รายการหนึ่งในบรรทัดเดียว ใช้ในคำเตือนว่าอาจซ้ำ |
+| `bot/slip-question.ts` | คำถามว่าสลิปซ้ำกับรายการเดิมไหม และเก็บคำถามไว้เมื่อแก้หรือลบรายการเดิมใต้คำถามนั้น |
+| `bot/tx-line.ts` | รายการหรืออีเมลหนึ่งในบรรทัดเดียว ใช้ในคำเตือนว่าอาจซ้ำ |
 | `bot/mail-alive.ts` | จำว่าได้ยินจากสคริปต์ใน Google เมื่อไร และเตือนเมื่อเงียบเกิน 26 ชั่วโมง |
 | `bot/messages.ts` | โหลดไฟล์จาก Discord และตอบกลับ ใช้ร่วมกันระหว่างสลิปกับอีเมล |
 | `bot/custom-id.ts` | สร้างและแกะ id ของปุ่มที่เดียว |
@@ -203,7 +220,7 @@ flowchart TB
 | `bot/queue.ts` | ให้งานอ่านสลิปและส่งสรุปทำทีละงาน |
 | `bot/rest.ts` | ส่งคำขอถึง Discord โดยให้เพดานเวลาครอบคลุมทั้งคำตอบ |
 | `bot/ui.ts` | สร้างข้อความ ปุ่ม และหน้าต่างแก้ไข |
-| `lib/slips/ingest.ts` | กฎการบันทึก: วันที่ ยอด สลิปซ้ำ และผูกกับอีเมลที่แจ้งไว้แล้ว |
+| `lib/slips/ingest.ts` | กฎการบันทึก: วันที่ ยอด สลิปซ้ำ ถามก่อนถ้าบันทึกจากทางอื่นไว้แล้ว และผูกกับอีเมลที่แจ้งไว้แล้ว |
 | `lib/slips/read.ts` | คำสั่งให้ AI อ่านสลิป และตรวจรูปแบบคำตอบ |
 | `lib/gemini.ts` | เรียก Gemini ให้ตอบเป็น JSON พร้อมเพดานเวลาและการลองซ้ำ และแปล error เป็นข้อความที่เจ้าของแก้เองได้ ใช้ร่วมกันระหว่างสลิปกับอีเมล |
 | `lib/mail/read.ts` | คำสั่งให้ AI อ่านอีเมลธนาคาร ดู [แบบ](BANK_EMAIL_DESIGN.md) |
@@ -215,14 +232,17 @@ flowchart TB
 | `lib/slips/qr.ts` | หา QR ในรูป ตรวจตัวตรวจ และแกะเลขอ้างอิง ทำไปพร้อมกับที่ AI อ่าน |
 | `lib/mail/store.ts` | จำผลอ่านของอีเมลแต่ละฉบับลง `bank_mails` ฉบับที่มีหลายรายการใช้หลายแถว |
 | `lib/mail/match.ts` | หาว่าอีเมลฉบับไหนเป็นรายการเดียวกับรายการไหนในระบบ อ่านอย่างเดียว |
-| `lib/mail/record.ts` | กฎการบันทึกจากอีเมล: มีในระบบแล้วหรือยัง เป็นการโอนระหว่างบัญชีตัวเองหรือไม่ และใช้หมวดไหน |
+| `lib/mail/plan.ts` | ดูว่าถ้าบันทึกจากอีเมลจะเกิดอะไร: มีในระบบแล้วหรือยัง เป็นการโอนระหว่างบัญชีตัวเองหรือไม่ และใช้หมวดไหน อ่านอย่างเดียว |
+| `lib/mail/record.ts` | บันทึกรายการจากอีเมลตามที่ `plan.ts` บอก |
 | `lib/slips/names.ts` | เทียบชื่อเพื่อแยกรายรับกับรายจ่าย |
 | `lib/transactions.ts` | query ของรายการ |
 | `lib/overview.ts` | ยอดรวม หมวดหมู่ และค่าในกราฟของวัน เดือน หรือปี |
 | `lib/budgets.ts` | งบต่อหมวด ยอดที่ใช้ไป และจำว่าเตือนถึงระดับไหนแล้ว |
-| `lib/recurring.ts` | รายการประจำ และหาว่ารอบไหนครบกำหนดแล้วยังไม่มีในระบบ |
+| `lib/recurring.ts` | รายการประจำที่ตั้งไว้ และวันครบกำหนด |
+| `lib/recurring-rounds.ts` | หาว่ารอบไหนครบกำหนดแล้วยังไม่มีในระบบ มีอะไรที่อาจเป็นการจ่ายของรอบนั้น และบันทึกของรอบ |
+| `lib/similar.ts` | หารายการที่อาจเป็นเงินก้อนเดียวกัน ใช้กับสลิปและที่พิมพ์เอง ส่วนอีเมลใช้ `lib/mail/plan.ts` |
 | `lib/category-memory.ts` | จำและเรียกหมวดที่เจ้าของแก้ให้ผู้รับแต่ละชื่อ |
-| `lib/state.ts` | จำและอ่านค่าของบอทในตาราง `bot_state` |
+| `lib/state.ts` | จำและอ่านค่าของบอทในตาราง `bot_state` และดูว่าบอทเงียบไปตั้งแต่วันไหน |
 | `lib/balance.ts` | คงเหลือกับเงินออมสะสม และการดึงเงินออมมาชดเชย |
 | `lib/categories.ts` | ประเภท หมวดหมู่ และหมวดไหนเปลี่ยนเงินก้อนไหน |
 | `lib/periods.ts` | รูปแบบของช่วงเวลา การเลื่อนช่วง และช่วงไหนจบแล้ว |
@@ -241,6 +261,7 @@ flowchart TB
 
 - `bot/` และ `app/` เรียก `lib/` ได้ แต่ `lib/` ห้ามเรียกกลับ และ `bot/` กับ `app/` ห้ามเรียกกัน
 - `app/` และ `lib/` ห้ามเรียก `scripts/` และ `tests/` ด้วย เพราะ `.vercelignore` ไม่ส่งสองโฟลเดอร์นี้กับ `bot/` ขึ้น Vercel
+- ไม่มีไฟล์ที่เรียกกันวน รวมถึงการอ้างชนิดข้อมูล
 - `lib/session.ts` ใช้ API ของ Next จึงใช้ได้เฉพาะจาก `app/`
 - ทุกหน้าที่แสดงข้อมูลต้องเรียก `requireSession()` ก่อนอ่านฐานข้อมูล `npm run test:web` หาหน้าใหม่เองและไม่ผ่านถ้าลืม
 - งานในคิวของบอทต้องมีเพดานเวลาที่รวมการอ่านเนื้อคำตอบ เพราะงานเดียวที่ค้างทำให้บอทเงียบทั้งตัว
@@ -358,7 +379,7 @@ erDiagram
 
 | สัญญา | รายละเอียด | ถ้าเปลี่ยน |
 |---|---|---|
-| ปุ่มใน Discord | `edit:` `delete:` `delete-yes:` `delete-no:` `type-<ประเภท>:` `deposit:` `withdraw:` ตามด้วย id, `retry:<ข้อความ>[:<รูป>]`, `save:<id>`, `recurring:<id>:<เดือน>`, `mail:<mail_id>[:<หมวด>]`, `apart:<ข้อความ>:<รูป>` | ปุ่มในข้อความเก่ากดไม่ได้ |
+| ปุ่มใน Discord | `edit:` `delete:` `delete-yes:` `delete-no:` `type-<ประเภท>:` `deposit:` `withdraw:` ตามด้วย id, `retry:<ข้อความ>[:<รูป>]`, `save:<id>`, `recurring:<id>:<เดือน>`, `mail:<mail_id>[:<หมวด>]` และสองแบบนี้ที่เจ้าของยืนยันแล้วว่าเป็นคนละรายการ `recurring-apart:` `mail-apart:` (ต่อท้ายเหมือนกัน), `apart:<ข้อความ>:<รูป>` | ปุ่มในข้อความเก่ากดไม่ได้ |
 | id ของรายการ | คำนวณจาก id ของรูป (`transactionId`) | กู้คำตอบหลังบอทดับไม่ได้ |
 | `dedupe_key` | `ref:<รหัส>:<สตางค์>:<เวลา>` หรือ `data:...` ส่วนที่พิมพ์เองเป็น `manual:<id ของคำสั่ง>` ที่กดจากข้อความเตือนเป็น `manual:recurring:<id>:<เดือน>` และที่กดจากอีเมลเป็น `mail:<mail_id>` | สลิปเก่าอาจถูกบันทึกซ้ำ |
 | ไฟล์จาก `scripts/gmail/Code.gs` | ชื่อ `mail-<id>.txt` หัว `id:` `from:` `received:` `subject:` แล้วบรรทัดว่าง ข้อความอื่นขึ้นต้นด้วย `heartbeat`, `skipped-otp` หรือ `unverified` | สคริปต์ที่เจ้าของวางไว้ใน Google ไม่ได้อัปเดตตาม repository บอทจะอ่านไม่ออก |

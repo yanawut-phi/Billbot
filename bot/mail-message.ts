@@ -1,13 +1,13 @@
 import { ButtonStyle, EmbedBuilder } from "discord.js";
 import { kindLabel, type TxType } from "../lib/categories";
-import { formatDateTime } from "../lib/dates";
+import { dayKey, formatDateTime } from "../lib/dates";
 import {
   accountLabel,
   ownAccountKind,
   type OwnAccount,
 } from "../lib/mail/accounts";
 import type { MailReading } from "../lib/mail/check";
-import { isAtSavings, type MailPlan } from "../lib/mail/record";
+import { isAtSavings, type MailPlan } from "../lib/mail/plan";
 import { formatBaht } from "../lib/money";
 import { customId } from "./custom-id";
 import type { Reply } from "./messages";
@@ -38,11 +38,12 @@ function status(plans: MailPlan[]): string {
 /** ทุกรายการในอีเมลหนึ่งฉบับ พร้อมปุ่มบันทึกของแต่ละรายการที่ยังไม่มีในระบบ */
 export function mailMessage(plans: MailPlan[], accounts: OwnAccount[]): Reply {
   const many = plans.length > 1;
-  const buttons = plans.flatMap(({ mail, category, recorded }, i) =>
+  const buttons = plans.flatMap(({ mail, category, recorded, similar }, i) =>
     recorded
       ? []
       : button(
-          customId.saveMail(mail.mailId, category),
+          // ข้อความนี้เตือนเรื่องยอดซ้ำแล้ว กดครั้งเดียวจึงบันทึกได้เลย
+          customId.saveMail(mail.mailId, category, !!similar),
           many
             ? `บันทึก ${i + 1} (${formatBaht(mail.amountSatang)})`
             : "บันทึก",
@@ -57,7 +58,9 @@ export function mailMessage(plans: MailPlan[], accounts: OwnAccount[]): Reply {
     ]
       .filter(Boolean)
       .join("\n")
-      .slice(0, 2000),
+      .slice(0, 2000)
+      // จุดตัดอาจตกกลางอีโมจิ
+      .toWellFormed(),
     embeds: plans.map((plan) => embedOf(plan, accounts)),
     components: buttons.length ? [row(...buttons)] : [],
   };
@@ -136,7 +139,12 @@ function notesOf(plan: MailPlan, accounts: OwnAccount[]): string[] {
     merge &&
       `อีเมลของอีกบัญชีบันทึกเป็น${kindLabel(merge)}ไว้แล้ว ถ้ากดบันทึก รายการนั้นจะเปลี่ยนเป็น${kindLabel(kind)} ไม่เพิ่มรายการใหม่`,
     similar &&
-      `วันเดียวกันมียอดเท่ากันบันทึกไว้แล้ว: ${txLine(similar)} ถ้าเป็นรายการเดียวกัน ไม่ต้องกดบันทึก`,
+      `${
+        dayKey(similar.occurredAt) === dayKey(mail.occurredAt) &&
+        similar.amountSatang === mail.amountSatang
+          ? "วันเดียวกันมียอดเท่ากันบันทึกไว้แล้ว"
+          : "รายการประจำของรอบนี้บันทึกไว้แล้ว"
+      }: ${txLine(similar)} ถ้าเป็นรายการเดียวกัน ไม่ต้องกดบันทึก`,
     ownAccount &&
       !ownAccountKind(accounts, bank, ownAccount) &&
       `ยังไม่รู้จักบัญชีนี้ของคุณ เพิ่ม \`${bank}/${ownAccount}\` ใน \`OWN_ACCOUNTS\` พร้อมบอกว่าใช้จ่ายหรือออม`,

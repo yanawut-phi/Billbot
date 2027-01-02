@@ -10,7 +10,8 @@ import {
 } from "../lib/db/schema";
 import { parseOwnAccounts } from "../lib/mail/accounts";
 import type { MailTx } from "../lib/mail/match";
-import { linkRecorded, planMails, recordMail } from "../lib/mail/record";
+import { planMails } from "../lib/mail/plan";
+import { linkRecorded, recordMail } from "../lib/mail/record";
 import {
   deleteTransaction,
   listTransactions,

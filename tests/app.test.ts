@@ -866,6 +866,29 @@ describe("ห้องสรุป", () => {
       "ยังไม่เห็นรายการประจำ: ค่าเน็ต",
     ]);
   });
+  it("คำเตือนรายการประจำมีลิงก์ไปที่อีเมลในห้องสลิป", async () => {
+    clock("2026-12-31T00:05");
+    await saveRecurring(
+      db,
+      { name: "ค่าเน็ต", day: 30, amountSatang: 599_00 },
+      new Date("2026-12-30T12:00:00+07:00"),
+    );
+    await db.insert(bankMails).values({
+      mailId: "m1",
+      messageId: "900",
+      outcome: "watched",
+      direction: "out",
+      amountSatang: 599_00,
+      occurredAt: new Date("2026-12-29T12:30:00+07:00"),
+    });
+    const bot = open({ summary: true });
+    await bot.ready();
+    await vi.waitFor(() => expect(sent(bot)).toHaveLength(2));
+    await bot.stop(0);
+    expect(sent(bot)[1]!.description).toContain(
+      `](https://discord.com/channels/${GUILD}/${ROOM}/900)`,
+    );
+  });
   it("เทียบอีเมลของเมื่อวานกับสลิปตอนแปดโมงเช้า โดยไม่ส่งสรุปซ้ำ", async () => {
     clock("2026-12-31T06:58");
     await watchMail(

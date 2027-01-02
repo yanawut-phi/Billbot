@@ -1,9 +1,16 @@
 import { globSync } from "node:fs";
+import { sql } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { createSession, SESSION_COOKIE, SESSION_SECONDS } from "../../lib/auth";
 import { dayKey } from "../../lib/dates";
-import { bankMails, budgets, transactions } from "../../lib/db/schema";
-import { formatPeriod } from "../../lib/periods";
+import {
+  bankMails,
+  botState,
+  budgets,
+  transactions,
+} from "../../lib/db/schema";
+import { formatPeriod, shiftPeriod } from "../../lib/periods";
+import { LAST_SUMMARY } from "../../lib/state";
 import { PASSWORD, SECRET, startWeb } from "./server";
 
 /** หาจากไฟล์จริง หน้าใหม่จึงถูกตรวจเองโดยไม่ต้องมาเพิ่มในรายการ */
@@ -291,6 +298,39 @@ describe("ภาพรวม", () => {
     const { html } = await page("/?period=2020-01");
     expect(html).not.toContain(MARKER);
     expect(html).toContain("ส่งรูปสลิปในห้อง Discord");
+  });
+  describe("บอกเมื่อบอทเงียบ", () => {
+    const SILENT = "บอทไม่ได้ส่งสรุป";
+    const sentUntil = (key: string) =>
+      web.db
+        .insert(botState)
+        .values({ key: LAST_SUMMARY, value: key })
+        .onConflictDoUpdate({ target: botState.key, set: { value: key } });
+    it("ไม่เคยตั้งห้องสรุป หรือยังส่งตามปกติ ไม่เตือน", async () => {
+      expect((await page("/")).html).not.toContain(SILENT);
+      await sentUntil(shiftPeriod(today, -1));
+      expect((await page("/")).html).not.toContain(SILENT);
+    });
+    it("ขาดไปสองคืน เตือนพร้อมวันสุดท้ายที่ส่ง ไม่ว่าดูช่วงไหน", async () => {
+      const last = shiftPeriod(today, -3);
+      await sentUntil(last);
+      for (const path of ["/", "/?period=2021"]) {
+        const { html } = await page(path);
+        expect(html).toContain(SILENT);
+        expect(html).toContain(formatPeriod(last));
+      }
+    });
+    it("อ่านสถานะของบอทไม่ได้ ยอดยังแสดงตามปกติ", async () => {
+      await web.db.execute(sql`alter table bot_state rename to hidden`);
+      try {
+        const { status, html } = await page("/");
+        expect(status).toBe(200);
+        expect(html).toContain(MARKER);
+        expect(html).not.toContain(SILENT);
+      } finally {
+        await web.db.execute(sql`alter table hidden rename to bot_state`);
+      }
+    });
   });
   it("หน้ารายการกรองตามวันและปีได้", async () => {
     expect((await page(`/transactions?period=${today}`)).html).toContain(

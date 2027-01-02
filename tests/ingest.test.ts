@@ -432,6 +432,25 @@ describe("สลิปที่ส่งหลังกดบันทึกจ�
       expect((await recordMail(db, "m1", "อาหาร", []))!.how).toBe("recorded");
       expect(await all()).toHaveLength(1);
     });
+    it.each([
+      ["จากสลิป", () => savedId("a0")],
+      [
+        "จากอีเมล",
+        async () => (await recordMail(db, "m1", "อาหาร", []))!.tx.id,
+      ],
+    ])(
+      "ลบรายการที่บันทึก%sแล้วส่งสลิปใหม่ ยังหักจากบัญชีเดียวกับในอีเมล",
+      async (_, save) => {
+        await waiting("m1");
+        await deleteTransaction(db, await save());
+        const id = await savedId("a1");
+        expect(await links()).toEqual({ m1: id });
+        expect(await loadOverview(db, "2026-12-30")).toMatchObject({
+          ready: 0,
+          saved: -1250_50,
+        });
+      },
+    );
     it("หลายฉบับเลือกฉบับที่เวลาใกล้ที่สุด และจำฉบับเดียว", async () => {
       await waiting("far", { occurredAt: new Date("2026-12-30T07:04:00Z") });
       await waiting("near", { occurredAt: new Date("2026-12-30T07:05:20Z") });

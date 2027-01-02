@@ -31,6 +31,8 @@ export const mailKey = (mailId: string) => `${MAIL}${mailId}`;
 export const isFromMail = (tx: Pick<Transaction, "dedupeKey">) =>
   tx.dedupeKey.startsWith(MAIL);
 
+export const manualKey = (commandId: string) => `${MANUAL}${commandId}`;
+
 /** commandId เดิมคืนรายการเดิม ไม่บันทึกซ้ำ */
 export async function saveManual(
   db: Db,
@@ -40,7 +42,7 @@ export async function saveManual(
     "type" | "category" | "amountSatang" | "occurredAt" | "note"
   >,
 ): Promise<Transaction> {
-  const dedupeKey = `${MANUAL}${commandId}`;
+  const dedupeKey = manualKey(commandId);
   const [tx] = await db
     .insert(transactions)
     .values({ ...values, dedupeKey })

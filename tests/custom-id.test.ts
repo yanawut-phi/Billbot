@@ -59,6 +59,18 @@ it("แกะ id ที่สร้างเองได้ครบทุกแ
     mailId: "m1",
     category: null,
   });
+  expect(parseCustomId(customId.saveMail("m1", "อาหาร", true))).toEqual({
+    kind: "saveMail",
+    mailId: "m1",
+    category: "อาหาร",
+    apart: true,
+  });
+  expect(parseCustomId(customId.recurring("t", "2026-12", true))).toEqual({
+    kind: "recurring",
+    id: "t",
+    month: "2026-12",
+    apart: true,
+  });
   expect(parseCustomId(customId.apart("9", "7"))).toEqual({
     kind: "retry",
     messageId: "9",
@@ -73,7 +85,7 @@ it("หมวดในปุ่มบันทึกที่ AI เลือก
 it("ปุ่มบันทึกยาวไม่เกินที่ Discord รับ", () => {
   for (const category of SLIP_CATEGORIES)
     expect(
-      customId.saveMail("18f0c2a9b7d3e415.5", category).length,
+      customId.saveMail("18f0c2a9b7d3e415.5", category, true).length,
     ).toBeLessThanOrEqual(100);
 });
 it("ปุ่มลองใหม่รุ่นแรกไม่มี id ของรูป", () =>
@@ -88,6 +100,8 @@ it.each([
   "toString:1",
   "apart:1",
   "mail:",
+  "mail-apart:",
+  "recurring-apart:1",
   "recurring:1",
   "recurring:1:2026-13",
   "recurring:1:2026-12-05",

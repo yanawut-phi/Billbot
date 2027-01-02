@@ -2,9 +2,10 @@ import {
   DiscordAPIError,
   RESTJSONErrorCodes,
   type ButtonInteraction,
+  type GuildTextBasedChannel,
 } from "discord.js";
-import type { InteractionDeps } from "./interactions";
 import { mailFileOf } from "./mail-source";
+import type { SerialQueue } from "./queue";
 import type { SlipFlow } from "./slip-flow";
 
 const IMAGE_GONE = {
@@ -17,11 +18,16 @@ const NOT_READING_MAIL = {
     "บอทที่เปิดอยู่ไม่ได้อ่านอีเมลจาก webhook นี้ ตรวจค่า `MAIL_WEBHOOK_ID` ของบอท เปิดบอทใหม่ แล้วกดอีกครั้ง",
 };
 
+type RetryDeps = {
+  queue: SerialQueue;
+  slipChannel: () => Promise<Pick<GuildTextBasedChannel, "messages">>;
+  logError: (error: unknown) => void;
+};
 type Target = { messageId: string; attachmentId?: string; apart?: boolean };
 
 /** ปุ่มที่กลับไปอ่านไฟล์ในข้อความเดิมอีกครั้ง */
 export function createRetry(
-  { queue, slipChannel, logError }: InteractionDeps,
+  { queue, slipChannel, logError }: RetryDeps,
   { processMessage }: Pick<SlipFlow, "processMessage">,
 ) {
   const retrying = new Set<string>();

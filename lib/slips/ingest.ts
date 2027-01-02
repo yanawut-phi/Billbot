@@ -21,6 +21,7 @@ import {
 } from "../transactions";
 import { SAVINGS } from "../categories";
 import { recallCategory } from "../category-memory";
+import { findSimilar } from "../similar";
 import { classify } from "./names";
 import type { SlipData, SlipImage, SlipReader } from "./read";
 
@@ -33,10 +34,11 @@ export type IngestInput = {
   ownerNames: string[];
   /** เจ้าของสั่งอ่านใหม่ เพราะรอบก่อน AI มองว่าไม่ใช่สลิป */
   reread?: boolean;
-  /** เจ้าของบอกว่าเป็นคนละรายการกับที่บันทึกจากอีเมลไว้ */
+  /** เจ้าของบอกว่าเป็นคนละรายการกับที่บันทึกไว้แล้ว */
   apart?: boolean;
 };
 
+type MaybeRecorded = { kind: "from_mail" | "from_manual"; tx: Transaction };
 export type IngestResult =
   | {
       kind: "saved";
@@ -46,8 +48,8 @@ export type IngestResult =
       remembered: boolean;
     }
   | { kind: "duplicate"; tx: Transaction }
-  /** อาจเป็นรายการเดียวกับที่บันทึกจากอีเมล ยังไม่ได้บันทึก รอเจ้าของบอกด้วย apart */
-  | { kind: "from_mail"; tx: Transaction }
+  /** อาจเป็นรายการเดียวกับที่บันทึกจากอีเมล หรือที่พิมพ์เองกับกดจากคำเตือน ยังไม่ได้บันทึก รอเจ้าของบอกด้วย apart */
+  | MaybeRecorded
   | { kind: "not_slip" }
   /** รูปนี้เคยอ่านแล้ว มี tx ถ้ารอบนั้นบันทึกเป็นรายการและยังไม่ถูกลบ */
   | { kind: "already_processed"; tx?: Transaction };
@@ -56,9 +58,9 @@ export type IngestResult =
 export class SlipUnreadableError extends Error {}
 
 /** โยนเพื่อยกเลิกการจองรูปและ QR เพราะยังไม่รู้ว่าต้องบันทึกหรือไม่ */
-class MaybeFromMail extends Error {
-  constructor(readonly tx: Transaction) {
-    super("อาจเป็นรายการเดียวกับที่บันทึกจากอีเมล");
+class MaybeRecordedError extends Error {
+  constructor(readonly result: MaybeRecorded) {
+    super("อาจเป็นรายการเดียวกับที่บันทึกไว้แล้ว");
   }
 }
 
@@ -245,9 +247,7 @@ export async function ingestSlip(
     receiverBank,
     dedupeKey: printedKey,
   };
-  const fromMail = input.apart
-    ? undefined
-    : await findFromMail(db, comparable, timePrinted);
+  const fromMail = await findFromMail(db, comparable, timePrinted);
   const watched = timePrinted ? await findWatched(db, comparable) : [];
 
   const save = async (t: Db): Promise<IngestResult> => {
@@ -303,12 +303,23 @@ export async function ingestSlip(
     )
       ? keyWith(qrReference)
       : printedKey;
-    if (fromMail && !similar.some((tx) => tx.dedupeKey === key))
-      throw new MaybeFromMail(fromMail);
     const remembered =
       type === "expense" || type === "pending"
         ? await recallCategory(t, receiverName)
         : null;
+    const category =
+      type === "transfer" ? SAVINGS : (remembered ?? slip.category);
+    if (!input.apart && !similar.some((tx) => tx.dedupeKey === key)) {
+      if (fromMail)
+        throw new MaybeRecordedError({ kind: "from_mail", tx: fromMail });
+      const manual = await findSimilar(
+        t,
+        { type, category, amountSatang, occurredAt },
+        { manualOnly: true },
+      );
+      if (manual)
+        throw new MaybeRecordedError({ kind: "from_manual", tx: manual });
+    }
     const [tx] = await t
       .insert(transactions)
       .values({
@@ -321,7 +332,7 @@ export async function ingestSlip(
         receiverName,
         receiverBank,
         reference,
-        category: type === "transfer" ? SAVINGS : (remembered ?? slip.category),
+        category,
         note: cleanText(input.note, NOTE_MAX) ?? cleanText(slip.memo, NOTE_MAX),
         messageUrl: input.messageUrl,
         dedupeKey: key,
@@ -346,8 +357,7 @@ export async function ingestSlip(
   try {
     return await db.transaction(save);
   } catch (error) {
-    if (error instanceof MaybeFromMail)
-      return { kind: "from_mail", tx: error.tx };
+    if (error instanceof MaybeRecordedError) return error.result;
     throw error;
   }
 }

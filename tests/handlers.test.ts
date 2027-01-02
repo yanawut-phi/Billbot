@@ -9,7 +9,7 @@ import { parseOwnAccounts } from "../lib/mail/accounts";
 import { recordMail } from "../lib/mail/record";
 import type { SlipData } from "../lib/slips/read";
 import { listRecurring } from "../lib/recurring";
-import { listTransactions } from "../lib/transactions";
+import { listTransactions, saveManual } from "../lib/transactions";
 import { clearDb, slip, testDb } from "./helpers";
 
 const OWNER = "111";
@@ -100,7 +100,12 @@ function interaction(kind: "slip" | "button" | "modal", over: any = {}): any {
     isButton: () => kind === "button",
     isModalSubmit: () => kind === "modal",
     options: { getAttachment: () => image("s1"), getString: () => null },
-    message: { delete: vi.fn(async () => {}), edit: vi.fn(async () => {}) },
+    message: {
+      content: "",
+      components: [],
+      delete: vi.fn(async () => {}),
+      edit: vi.fn(async () => {}),
+    },
     reply: vi.fn(async () => {}),
     followUp: vi.fn(async () => {}),
     update: vi.fn(async () => {}),
@@ -281,6 +286,34 @@ describe("สลิปของรายการที่บันทึกจ�
     expect(buttonIds(body).some((id) => id.startsWith("apart"))).toBe(false);
     expect(body.files).toBeUndefined();
     expect(await listTransactions(db, {})).toHaveLength(1);
+  });
+});
+
+describe("สลิปของรายการที่พิมพ์เองไว้แล้ว", () => {
+  it("ถามก่อนพร้อมแสดงรายการนั้น กดบันทึกแยกแล้วได้อีกรายการ", async () => {
+    const tx = await saveManual(db, "1", {
+      type: "expense",
+      category: "อาหาร",
+      amountSatang: 1250_50,
+      occurredAt: new Date("2026-12-30T01:00:00Z"),
+      note: "ข้าวแกง",
+    });
+    const { processMessage, onInteraction, channel } = setup();
+    const m = message([image("a")]);
+    channel.messages.fetch.mockResolvedValue(m);
+    await processMessage(m);
+    const { content } = sent(m);
+    expect(content).toContain("จึงยังไม่ได้บันทึกสลิปนี้");
+    expect(content).toContain('กด "บันทึกแยก"');
+    expect(content).not.toContain("อีเมล");
+    expect(buttonIds(sent(m))).toEqual([
+      `edit:${tx.id}`,
+      `delete:${tx.id}`,
+      "apart:900:a",
+    ]);
+    await onInteraction(interaction("button", { customId: "apart:900:a" }));
+    expect(await listTransactions(db, {})).toHaveLength(2);
+    expect(sent(m, 1).content).not.toContain("บันทึกแยก");
   });
 });
 
@@ -946,6 +979,28 @@ describe("/income", () => {
     for (const tx of added)
       expect(tx.occurredAt).toEqual(new Date("2026-12-04T17:00:00Z"));
   });
+  it("รายรับที่มีสลิปแล้ว บอกว่าอาจซ้ำ ส่วนเงินที่มีอยู่เดิมไม่บอก", async () => {
+    const { onInteraction } = setup();
+    const first = { amount: "5000" };
+    await onInteraction(income(first));
+    const again = income(first, { id: "701" });
+    await onInteraction(again);
+    expect(again.editReply.mock.calls[0][0].content).toContain("ก้อนเดียวกับ");
+    const opening = income({ ...first, kind: "opening" }, { id: "702" });
+    await onInteraction(opening);
+    expect(opening.editReply.mock.calls[0][0].content).toBe("");
+  });
+  it("เงินที่มีอยู่เดิมเท่ากับที่โอนเข้าบัญชีออมวันแรก ไม่ใช่ก้อนเดียวกัน", async () => {
+    const { processMessage, onInteraction } = setup({
+      read: async () =>
+        slip({ receiver: { name: "นาย สมชาย จ***", bank: "ออมสิน" } }),
+    });
+    await processMessage(message([image("a")]));
+    const opening = income({ amount: "1250.50", kind: "opening" });
+    await onInteraction(opening);
+    expect(await all()).toHaveLength(2);
+    expect(opening.editReply.mock.calls[0][0].content).toBe("");
+  });
   it("ยังไม่มีรายการเลย เงินที่มีอยู่ลงต้นวันนี้", async () => {
     const { onInteraction } = setup();
     await onInteraction(income({ amount: "5000", kind: "opening" }));
@@ -1014,6 +1069,95 @@ describe("/expense", () => {
     await onInteraction(expense({ amount: "20" }));
     await onInteraction(expense({ amount: "20" }, { id: "701" }));
     expect(await all()).toHaveLength(2);
+  });
+  describe("มีรายการที่อาจเป็นเงินก้อนเดียวกันอยู่แล้ว", () => {
+    const NOTE = "อาจเป็นเงินก้อนเดียวกับที่บันทึกไว้แล้ว";
+    const reply = (i: any) => i.editReply.mock.calls[0][0];
+
+    it("ส่งสลิปไปแล้ว ยังบันทึกตามที่สั่ง แต่บอกว่ามีรายการไหน", async () => {
+      const { processMessage, onInteraction } = setup();
+      await processMessage(message([image("a")]));
+      const i = expense({ amount: "1250.50" });
+      await onInteraction(i);
+      expect(await all()).toHaveLength(2);
+      expect(reply(i).content).toContain(
+        `${NOTE}: 30 ธ.ค. ร้านข้าวแกงป้าแดง 1,250.50 (อาหาร)`,
+      );
+    });
+    it("สลิปที่ยังไม่ระบุประเภท ก็อาจเป็นก้อนเดียวกัน", async () => {
+      const nobody = { name: null, bank: null };
+      const { processMessage, onInteraction } = setup({
+        read: async () => slip({ sender: nobody, receiver: nobody }),
+      });
+      await processMessage(message([image("a")]));
+      const i = expense({ amount: "1250.50" });
+      await onInteraction(i);
+      expect(reply(i).content).toContain(NOTE);
+    });
+    it("บันทึกจากอีเมลไปแล้ว", async () => {
+      await db.insert(bankMails).values({
+        mailId: "m1",
+        outcome: "watched",
+        direction: "out",
+        amountSatang: 60_00,
+        occurredAt: new Date("2026-12-30T05:05:00Z"),
+        bank: "กสิกรไทย",
+        counterName: "ร้านอีเมล",
+      });
+      await recordMail(db, "m1", "อาหาร", []);
+      const { onInteraction } = setup();
+      const i = expense({ amount: "60", note: "มื้อเที่ยง" });
+      await onInteraction(i);
+      expect(reply(i).content).toContain("ร้านอีเมล 60.00");
+    });
+    it("กดจากคำเตือนรายการประจำไปแล้ว ดูทั้งรอบ ไม่ใช่แค่วันเดียวกัน", async () => {
+      await saveManual(db, "recurring:1:2026-12", {
+        type: "expense",
+        category: "บันเทิง",
+        amountSatang: 149_00,
+        occurredAt: new Date("2026-12-19T17:00:00Z"),
+        note: "ฟังเพลง",
+      });
+      const { onInteraction } = setup();
+      const same = expense({ amount: "149" });
+      await onInteraction(same);
+      expect(reply(same).content).toContain("ฟังเพลง 149.00");
+      const other = expense({ amount: "155" }, { id: "701" });
+      await onInteraction(other);
+      expect(reply(other).content).toBe("");
+    });
+    it("ไม่มีอะไรคล้ายกัน หรือเป็นคำสั่งเดิมที่มาซ้ำ ไม่พูดถึง", async () => {
+      const { onInteraction } = setup();
+      await onInteraction(expense({ amount: "60" }));
+      const again = expense({ amount: "60" });
+      await onInteraction(again);
+      expect(reply(again).content).toBe("");
+      const other = expense({ amount: "61" }, { id: "701" });
+      await onInteraction(other);
+      expect(reply(other).content).toBe("");
+      const before = expense(
+        { amount: "60", date: "29/12/2569" },
+        { id: "702" },
+      );
+      await onInteraction(before);
+      expect(reply(before).content).toBe("");
+    });
+    it("หารายการคล้ายกันไม่สำเร็จ ยังตอบว่าบันทึกแล้ว", async () => {
+      const broken = new Proxy(db, {
+        get: (target, key) =>
+          key === "select"
+            ? () => {
+                throw new Error("ฐานข้อมูลล่ม");
+              }
+            : Reflect.get(target, key),
+      });
+      const { onInteraction } = setup({ db: broken });
+      const i = expense({ amount: "60" });
+      await onInteraction(i);
+      expect(reply(i).embeds[0].toJSON().title).toBe("รายจ่าย -60.00 บาท");
+      expect(i.followUp).not.toHaveBeenCalled();
+      expect(await all()).toHaveLength(1);
+    });
   });
 });
 

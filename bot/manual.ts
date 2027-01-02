@@ -18,9 +18,11 @@ import type { Db } from "../lib/db/client";
 import { parseBaht } from "../lib/money";
 import { firstTransactionDay } from "../lib/overview";
 import { periodRange } from "../lib/periods";
+import { findSimilar } from "../lib/similar";
 import { cleanText } from "../lib/text";
 import { NOTE_MAX, saveManual } from "../lib/transactions";
 import type { Reply } from "./messages";
+import { txLine } from "./tx-line";
 import { txMessage } from "./ui";
 
 type Entry = { type: TxType; category: Category };
@@ -170,7 +172,23 @@ export function createManualCommands(
           : createdAt),
       note: cleanText(options.getString("note"), NOTE_MAX),
     });
-    // บันทึกแล้ว ถ้าตอบไม่ได้ห้ามบอกว่าไม่สำเร็จ เพราะพิมพ์ซ้ำจะกลายเป็นสองรายการ
-    await deliver(interaction, txMessage(tx)).catch(logError);
+    // บันทึกแล้ว ถ้าหารายการคล้ายกันหรือตอบไม่ได้ ห้ามบอกว่าไม่สำเร็จ เพราะพิมพ์ซ้ำจะกลายเป็นสองรายการ
+    const similar =
+      entry.type === "transfer"
+        ? undefined
+        : await findSimilar(db, tx, { except: tx.id }).catch(
+            (error: unknown) => {
+              logError(error);
+              return undefined;
+            },
+          );
+    await deliver(
+      interaction,
+      txMessage(
+        tx,
+        similar &&
+          `บันทึกให้แล้ว แต่อาจเป็นเงินก้อนเดียวกับที่บันทึกไว้แล้ว: ${txLine(similar)} ถ้าใช่ กด "ลบ" ใต้ข้อความนี้`,
+      ),
+    ).catch(logError);
   };
 }

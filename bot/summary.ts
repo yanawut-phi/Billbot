@@ -13,10 +13,7 @@ import {
 } from "../lib/periods";
 import { budgetLines, budgetTitle } from "./budget";
 import { drawBars, type DrawBars } from "./chart";
-import { getState, setState } from "../lib/state";
-
-/** ช่วงล่าสุดที่ส่งสรุปไปแล้ว */
-const LAST = "last_summary";
+import { getState, LAST_SUMMARY, setState } from "../lib/state";
 
 const WORDS: Record<
   PeriodUnit,
@@ -168,12 +165,12 @@ export async function sendSummaries(
   draw: DrawBars | null = drawBars,
 ): Promise<void> {
   const today = dayKey(now);
-  const last = await getState(db, LAST);
+  const last = await getState(db, LAST_SUMMARY);
   for (const key of finishedSince(last, today)) {
     // งบเป็นรายเดือน จึงไม่มีในสรุปรายปี
     const budgets = unitOf(key) === "year" ? [] : await loadBudgets(db, key);
     const overview = await loadOverview(db, key, today);
     await send(await summaryMessage(key, overview, budgets, draw));
-    await setState(db, LAST, key);
+    await setState(db, LAST_SUMMARY, key);
   }
 }
