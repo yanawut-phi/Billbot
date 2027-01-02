@@ -22,13 +22,21 @@ import { createBudgetCommand } from "./budget";
 import type { Config } from "./config";
 import { parseCustomId } from "./custom-id";
 import { saveEdit } from "./edit";
+import { mailFileOf } from "./mail-source";
 import { createManualCommands } from "./manual";
 import type { SerialQueue } from "./queue";
 import { createRecurringCommand, recordRecurring } from "./recurring";
 import { createSlipCommand } from "./slip-command";
 import type { Reply } from "./messages";
 import type { SlipFlow } from "./slip-flow";
-import { confirmDelete, editModal, GONE, txMessage } from "./ui";
+import {
+  confirmDelete,
+  editModal,
+  GONE,
+  IMAGE_GONE,
+  NOT_READING_MAIL,
+  txMessage,
+} from "./ui";
 
 export type InteractionDeps = {
   db: Db;
@@ -106,21 +114,18 @@ export function createInteractions(deps: InteractionDeps, flow: SlipFlow) {
     try {
       // คงปุ่มไว้ ถ้าบอทดับกลางทางจะได้กดใหม่ได้
       await interaction.update({ content: "กำลังลองอ่านใหม่…" });
-      const found = await queue.add(async () => {
+      const problem = await queue.add(async () => {
         const channel = await deps.slipChannel();
         // ลิงก์ไฟล์ของ Discord หมดอายุ จึงไม่ใช้ข้อความที่จำไว้
         const original = await channel.messages.fetch({
           message: messageId,
           force: true,
         });
-        return flow.processMessage(original, { attachmentId });
+        if (await flow.processMessage(original, { attachmentId })) return null;
+        return mailFileOf(original) ? NOT_READING_MAIL : IMAGE_GONE;
       });
-      if (found) await interaction.message.delete().catch(logError);
-      else
-        await interaction.message.edit({
-          content: "ไม่มีรูปนี้ในข้อความแล้ว ส่งรูปมาใหม่ได้เลย",
-          components: [],
-        });
+      if (problem) await interaction.message.edit(problem);
+      else await interaction.message.delete().catch(logError);
     } catch (error) {
       const deleted =
         error instanceof DiscordAPIError &&

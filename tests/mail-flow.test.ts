@@ -317,6 +317,36 @@ describe("อ่านไม่ออก", () => {
     expect(button.message.delete).toHaveBeenCalled();
     expect(await rows()).toMatchObject([{ outcome: "watched" }]);
   });
+  it.each([
+    ["ไม่ได้ใส่", null],
+    ["ใส่เลขผิดตัว", "999"],
+  ])(
+    "บอทที่%s MAIL_WEBHOOK_ID ได้รับการกดปุ่ม บอกสาเหตุและคงปุ่มไว้",
+    async (_, hook) => {
+      const s = setup({ hook });
+      const message = fromScript();
+      s.original.value = message;
+      const button: any = {
+        user: { id: OWNER },
+        customId: `retry:900:f-${ID}`,
+        isRepliable: () => true,
+        isChatInputCommand: () => false,
+        isButton: () => true,
+        isModalSubmit: () => false,
+        message: { delete: vi.fn(async () => {}), edit: vi.fn(async () => {}) },
+        update: vi.fn(async () => {}),
+        followUp: vi.fn(async () => {}),
+      };
+      await s.onInteraction(button);
+      const [body] = button.message.edit.mock.calls.at(-1);
+      expect(body.content).toContain("MAIL_WEBHOOK_ID");
+      expect(body.content).not.toContain("รูป");
+      expect(body).not.toHaveProperty("components");
+      expect(button.message.delete).not.toHaveBeenCalled();
+      expect(s.readMail).not.toHaveBeenCalled();
+      expect(await rows()).toEqual([]);
+    },
+  );
   it.each<[string, Parameters<typeof setup>[0], object?]>([
     ["หัวไม่ครบ", { content: "สวัสดี" }],
     [
