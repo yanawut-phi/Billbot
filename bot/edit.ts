@@ -5,7 +5,7 @@ import { parseDateInput } from "../lib/dates";
 import type { Db } from "../lib/db/client";
 import { parseBaht } from "../lib/money";
 import { cleanText } from "../lib/text";
-import { NOTE_MAX, reviseTransaction } from "../lib/transactions";
+import { isFromMail, NOTE_MAX, reviseTransaction } from "../lib/transactions";
 import { GONE, plain, txMessage } from "./ui";
 
 /** กดบันทึกในหน้าต่างแก้ไข ถ้าค่าไหนใช้ไม่ได้จะบอกเหตุผลโดยไม่แก้อะไร */
@@ -39,10 +39,13 @@ export async function saveEdit(
   await interaction.deferUpdate();
   const note = cleanText(fields.getTextInputValue("note"), NOTE_MAX);
   // แก้และจำใน transaction เดียวกัน ถ้าจำไม่สำเร็จ กดบันทึกซ้ำจะยังเห็นว่าหมวดเปลี่ยน
-  const { tx, learned } = await db.transaction(async (t) => {
+  const { tx, learned, guessed } = await db.transaction(async (t) => {
     let picked = false;
+    // เปลี่ยนเป็นโอนให้ตัวเองโดยไม่เลือกหมวด reconcile จะเดาว่าฝาก จึงต้องให้สลับได้
+    let guessed = false;
     const tx = await reviseTransaction(t, txId, (current) => {
       picked = category !== current.category;
+      guessed = !picked && current.type !== "transfer";
       return {
         ...reconcile({ type, category }, current),
         amountSatang,
@@ -50,7 +53,11 @@ export async function saveEdit(
         note,
       };
     });
-    return { tx, learned: !!tx && picked && (await rememberCategory(t, tx)) };
+    return {
+      tx,
+      learned: !!tx && picked && (await rememberCategory(t, tx)),
+      guessed,
+    };
   });
   if (!tx) return void (await interaction.editReply(GONE));
   await interaction.editReply(
@@ -59,6 +66,7 @@ export async function saveEdit(
       learned
         ? `จำแล้ว ครั้งหน้าที่จ่ายให้ ${plain(tx.receiverName!)} จะใช้หมวด${tx.category}`
         : undefined,
+      isFromMail(tx) && !guessed,
     ),
   );
 }

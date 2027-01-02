@@ -638,9 +638,11 @@ describe("ปุ่มบันทึก", () => {
     );
     const button = pressOn(saving, buttonIds(saving)[0]!);
     await s.onInteraction(button);
-    expect(button.editReply.mock.calls.at(-1)[0].content).toContain(
-      "รวมกับอีเมลของอีกบัญชี",
-    );
+    const [after] = button.editReply.mock.calls.at(-1);
+    expect(after.content).toContain("รวมกับอีเมลของอีกบัญชี");
+    expect(after.content).not.toContain("ถ้าเป็นการถอน");
+    const { id } = (await all())[0]!;
+    expect(buttonIds(after)).toEqual([`edit:${id}`, `delete:${id}`]);
     expect(await all()).toMatchObject([
       { type: "transfer", category: "เงินออม", amountSatang: 50_00 },
     ]);

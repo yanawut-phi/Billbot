@@ -24,7 +24,7 @@ import {
 import { formatDateInput, formatDateTime } from "../lib/dates";
 import type { Transaction } from "../lib/db/schema";
 import { formatBaht } from "../lib/money";
-import { isManual, NOTE_MAX } from "../lib/transactions";
+import { isFromMail, isManual, NOTE_MAX } from "../lib/transactions";
 import { customId } from "./custom-id";
 
 export const COLOR: Record<TxType, number> = {
@@ -70,21 +70,22 @@ export const row = (...buttons: ButtonBuilder[]) =>
 /** ชื่อบนสลิปเป็นเจ้าของทั้งสองฝั่ง บอทจึงไม่รู้ว่าเงินเข้าหรือออกจากบัญชีออม ให้เจ้าของสลับเองได้ */
 function savingsButtons(tx: Transaction): ButtonBuilder[] {
   if (tx.type !== "transfer") return [];
-  const all = {
-    [SAVINGS]: button(customId.deposit(tx.id), SAVINGS, ButtonStyle.Primary),
-    [WITHDRAWAL]: button(
-      customId.withdraw(tx.id),
-      WITHDRAWAL,
-      ButtonStyle.Primary,
-    ),
+  const ids = {
+    [SAVINGS]: customId.deposit(tx.id),
+    [WITHDRAWAL]: customId.withdraw(tx.id),
   };
-  if (isOwnMoney(tx) && !(tx.category in all)) return [];
-  return Object.entries(all)
+  if (isOwnMoney(tx) && !(tx.category in ids)) return [];
+  return Object.entries(ids)
     .filter(([category]) => category !== tx.category)
-    .map(([, b]) => b);
+    .map(([category, id]) => button(id, category, ButtonStyle.Primary));
 }
 
-export function txMessage(tx: Transaction, heading?: string) {
+/** sideKnown คือรู้แล้วว่าฝากหรือถอน ไม่ต้องมีปุ่มสลับให้กดพลาด อีเมลบอกทิศทางเงินมาเสมอ */
+export function txMessage(
+  tx: Transaction,
+  heading?: string,
+  sideKnown = isFromMail(tx),
+) {
   const embed = new EmbedBuilder()
     .setColor(COLOR[tx.type])
     .setTitle(
@@ -119,7 +120,7 @@ export function txMessage(tx: Transaction, heading?: string) {
 
   const components = [
     row(
-      ...savingsButtons(tx),
+      ...(sideKnown ? [] : savingsButtons(tx)),
       button(customId.edit(tx.id), "แก้ไข", ButtonStyle.Secondary),
       button(customId.delete(tx.id), "ลบ", ButtonStyle.Secondary),
     ),
@@ -148,7 +149,7 @@ export function txMessage(tx: Transaction, heading?: string) {
   const ask =
     tx.type === "pending"
       ? "บันทึกแล้ว แต่ไม่แน่ใจว่าเป็นรายรับหรือรายจ่าย เลือกให้หน่อย"
-      : isSavings(tx)
+      : isSavings(tx) && !sideKnown
         ? `โอนเข้าบัญชีตัวเอง นับเป็นเงินออม ถ้าเป็นการถอนกลับมาใช้ กด "${WITHDRAWAL}"`
         : "";
   return {

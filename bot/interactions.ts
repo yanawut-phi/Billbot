@@ -151,7 +151,10 @@ export function createInteractions(deps: InteractionDeps, flow: SlipFlow) {
           type: "transfer",
           category: action.kind === "deposit" ? SAVINGS : WITHDRAWAL,
         });
-        await interaction.editReply(tx ? txMessage(tx) : GONE);
+        // ข้อความเก่าของรายการจากอีเมลยังมีปุ่มนี้ กดพลาดแล้วต้องกดกลับได้
+        await interaction.editReply(
+          tx ? txMessage(tx, undefined, false) : GONE,
+        );
         return;
       }
       default:

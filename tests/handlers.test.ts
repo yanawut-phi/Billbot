@@ -5,6 +5,7 @@ import { createHandlers } from "../bot/handlers";
 import { SerialQueue } from "../bot/queue";
 import type { Db } from "../lib/db/client";
 import { bankMails } from "../lib/db/schema";
+import { parseOwnAccounts } from "../lib/mail/accounts";
 import { recordMail } from "../lib/mail/record";
 import type { SlipData } from "../lib/slips/read";
 import { listRecurring } from "../lib/recurring";
@@ -656,6 +657,97 @@ describe("ปุ่มและหน้าต่างแก้ไข", () => {
     expect(await only()).toMatchObject(other);
     await onInteraction(save(id, { ...other, amount: "30" }));
     expect(await only()).toMatchObject({ ...other, amountSatang: 3000 });
+  });
+
+  describe("โอนให้ตัวเองที่บันทึกจากอีเมล รู้อยู่แล้วว่าฝากหรือถอน", () => {
+    /** อีเมลของบัญชีใช้จ่าย counterAccount 5678 คือบัญชีออมของเจ้าของ */
+    async function fromMail(direction: "in" | "out", counterAccount = "5678") {
+      await db.insert(bankMails).values({
+        mailId: "m1",
+        outcome: "watched",
+        direction,
+        amountSatang: 50_00,
+        occurredAt: new Date("2026-12-30T07:05:00Z"),
+        bank: "ไทยพาณิชย์",
+        ownAccount: "1234",
+        counterBank: "เกียรตินาคินภัทร",
+        counterAccount,
+      });
+      const accounts = parseOwnAccounts("SCB/1234:ใช้จ่าย,KKP/5678:ออม");
+      const { tx } = (await recordMail(db, "m1", "อื่นๆ", accounts))!;
+      return { ...setup(), id: tx.id, category: tx.category };
+    }
+    const HINT = "ถ้าเป็นการถอนกลับมาใช้";
+    const shown = (i: any) => i.editReply.mock.calls[0][0];
+    const plainButtons = (id: string) => [`edit:${id}`, `delete:${id}`];
+
+    it.each([
+      ["in", "ถอนเงินออม"],
+      ["out", "เงินออม"],
+    ] as const)(
+      "เงิน %s เป็น%s ไม่มีปุ่มสลับ ทั้งหลังแก้โน้ตและหลังเปลี่ยนใจไม่ลบ",
+      async (direction, expected) => {
+        const { onInteraction, id, category } = await fromMail(direction);
+        expect(category).toBe(expected);
+        for (const i of [
+          click(`delete-no:${id}`),
+          save(id, { type: "transfer", category }),
+        ]) {
+          await onInteraction(i);
+          expect(buttonIds(shown(i))).toEqual(plainButtons(id));
+          expect(shown(i).content).not.toContain(HINT);
+        }
+      },
+    );
+    it.each([
+      ["การโอน", "out", "5678"],
+      ["รายรับ", "in", "9999"],
+    ] as const)(
+      "เลือกหมวดให้%sเองในหน้าต่างแก้ไข ได้ตามที่เลือก ไม่มีปุ่มสลับ",
+      async (_, direction, counter) => {
+        const { onInteraction, id } = await fromMail(direction, counter);
+        const i = save(id, { type: "transfer", category: "ถอนเงินออม" });
+        await onInteraction(i);
+        expect(await only()).toMatchObject({ category: "ถอนเงินออม" });
+        expect(buttonIds(shown(i))).toEqual(plainButtons(id));
+      },
+    );
+    it("เปลี่ยนรายรับเป็นโอนให้ตัวเองโดยไม่เลือกหมวด บอทเดาว่าฝาก จึงยังให้สลับได้", async () => {
+      const { onInteraction, id, category } = await fromMail("in", "9999");
+      expect(await only()).toMatchObject({ type: "income" });
+      const i = save(id, { type: "transfer", category });
+      await onInteraction(i);
+      expect(await only()).toMatchObject({ category: "เงินออม" });
+      expect(shown(i).content).toContain(HINT);
+      expect(buttonIds(shown(i))).toEqual([
+        `withdraw:${id}`,
+        ...plainButtons(id),
+      ]);
+    });
+    it("สลิปไม่บอกทิศทาง ยังมีปุ่มสลับและคำแนะนำ แก้โน้ตแล้วก็ไม่หาย", async () => {
+      const { onInteraction, id } = await pending();
+      for (const i of [
+        click(`type-transfer:${id}`),
+        save(id, { type: "transfer", category: "เงินออม" }),
+        click(`delete-no:${id}`),
+      ]) {
+        await onInteraction(i);
+        expect(shown(i).content).toContain(HINT);
+        expect(buttonIds(shown(i))).toEqual([
+          `withdraw:${id}`,
+          ...plainButtons(id),
+        ]);
+      }
+    });
+    it("กดปุ่มสลับในข้อความเก่าที่ยังมีปุ่ม กดกลับได้", async () => {
+      const { onInteraction, id } = await fromMail("in");
+      const i = click(`deposit:${id}`);
+      await onInteraction(i);
+      expect(await only()).toMatchObject({ category: "เงินออม" });
+      expect(buttonIds(shown(i))).toContain(`withdraw:${id}`);
+      await onInteraction(click(`withdraw:${id}`));
+      expect(await only()).toMatchObject({ category: "ถอนเงินออม" });
+    });
   });
 
   describe("จำหมวดที่เจ้าของแก้", () => {
