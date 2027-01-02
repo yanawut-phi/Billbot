@@ -8,7 +8,9 @@ import {
   kkpOut,
   kkpOutToSelf,
   OWNER,
+  scbAlert,
   scbIn,
+  scbLogin,
   scbOut,
 } from "./mails";
 
@@ -70,6 +72,25 @@ describe("อ่านถูก", () => {
       reference: "20261230AbC9",
       category: "อาหาร",
     });
+  });
+
+  it("แจ้งเตือนธุรกรรมของไทยพาณิชย์ ใช้เวลาทำรายการ ไม่ใช่เวลาเข้าสู่ระบบ", async () => {
+    expect(await interpret(scbAlert)).toEqual({
+      kind: "transaction",
+      direction: "out",
+      bank: "ไทยพาณิชย์",
+      amountSatang: 5000,
+      occurredAt: new Date("2026-12-30T02:05:00Z"),
+      timeGuessed: false,
+      ownAccount: "1234",
+      counterparty: { account: "5678", name: null, bank: "เกียรตินาคินภัทร" },
+      reference: null,
+      category: "อื่นๆ",
+    });
+  });
+
+  it("แจ้งการเข้าสู่ระบบอย่างเดียวไม่ใช่รายการ", async () => {
+    expect(await interpret(scbLogin)).toEqual({ kind: "not_transaction" });
   });
 
   it("โฆษณาและรายการที่ไม่สำเร็จไม่ใช่รายการ", async () => {
@@ -277,7 +298,7 @@ describe("AI ขัดกับอีเมล", () => {
     }
   });
   it("มียอดและเลขบัญชีที่ปิดไว้ แต่ AI บอกว่าไม่ใช่รายการ ต้องไม่หายไปเงียบๆ", async () => {
-    for (const mail of [kkpOutToSelf, kkpOut, scbOut])
+    for (const mail of [kkpOutToSelf, kkpOut, scbOut, scbAlert])
       expect(await interpret(mail, { is_transaction: false })).toEqual(
         unreadable("ไม่ใช่รายการ"),
       );
@@ -454,6 +475,15 @@ describe("เรียก Gemini", () => {
 
     await read({ ...scbIn.mail, text: "ก".repeat(50_000) });
     expect(JSON.stringify(seen.body.input).length).toBeLessThan(25_000);
+  });
+
+  test("บอก AI ว่าแจ้งเข้าสู่ระบบที่มีรายการโอนอยู่ด้วยถือเป็นรายการ", async () => {
+    const seen: { body?: any } = {};
+    await reader(JSON.stringify(scbAlert.answer), seen)(scbAlert.mail);
+    const rule = JSON.stringify(seen.body.input)
+      .split("\\n")
+      .find((line) => line.includes("- is_transaction:"));
+    expect(rule).toMatch(/เข้าสู่ระบบ.*บอกรายการ.*true/);
   });
 
   test("หมวดหรือทิศทางนอกรายการไม่ทำให้พัง แต่คำตอบไม่ครบไม่รับ", async () => {

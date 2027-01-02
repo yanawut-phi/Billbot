@@ -274,6 +274,19 @@ describe("แจ้งอย่างเดียว ยังไม่บัน
     expect(textOf(sent(message))).toContain("\\[กดที่นี่](");
     expect(textOf(sent(message))).toContain("\\*\\*ด่วน\\*\\*");
   });
+  it("แจ้งเตือนธุรกรรมของไทยพาณิชย์ที่โอนเข้าบัญชีออม ขึ้นเป็นเงินออม", async () => {
+    const s = setup({
+      content: fileOf(mails.scbAlert.mail),
+      read: async () => mails.scbAlert.answer,
+    });
+    const message = fromScript();
+    await s.processMessage(message);
+    expect(embed(sent(message)).title).toBe("เงินออม 50.00 บาท");
+    expect(textOf(sent(message))).not.toContain("900000");
+    expect(await rows()).toMatchObject([
+      { ownKind: "spending", counterAccount: "5678" },
+    ]);
+  });
   it("ไม่ใช่รายการเงิน ตอบสั้นๆ โดยไม่มีปุ่ม", async () => {
     const { mail, answer } = mails.advert;
     const { processMessage } = setup({
